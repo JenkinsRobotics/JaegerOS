@@ -72,7 +72,9 @@ From `contract.wire`:
   confirmed byte-identical against VCC01 `core/audio_manager.py` and CC01
   `core/audio.py`. Distinct from the voice-pipeline sample rates above.
 * `JP01CommandEnvelope` — the `{target, cmd, params}` ZMQ command shape,
-  documented as a `msgspec.Struct` for readers/validators. CC01's
+  documented as a stdlib `@dataclass` for readers/validators (`wire.py`
+  stays stdlib-only because VCC01 vendors it — a msgspec import here would
+  force msgspec into that repo's JetPack requirements). CC01's
   `nodes/jetson_link.py::command_payload` keeps building the raw dict
   itself (a documented key-order byte-identity guarantee), so it is not
   repointed to construct-then-encode this struct.

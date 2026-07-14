@@ -30,18 +30,23 @@ Two things live here:
   pipeline does with it after resampling.
 * **JP01 ZMQ command envelope** — the ``{target, cmd, params}`` JSON shape
   every command on ``JP01_VCC01_CMD_PORT`` / ``JP01_VCC01_VISION_REP_PORT``
-  (``contract.ports``) carries, added 4.0 P1. Documented as a
-  :class:`msgspec.Struct` for readers/validators; real senders build the
-  raw dict directly (CC01's ``nodes/jetson_link.py::command_payload`` has
-  a byte-identity/key-order guarantee to preserve, so it is not repointed
-  to construct-then-encode this struct).
+  (``contract.ports``) carries, added 4.0 P1. Documented as a stdlib
+  :func:`dataclasses.dataclass` for readers/validators; real senders build
+  the raw dict directly (CC01's ``nodes/jetson_link.py::command_payload``
+  has a byte-identity/key-order guarantee to preserve, so it is not
+  repointed to construct-then-encode this class).
+
+This module is STDLIB-ONLY by contract: VCC01 (Jetson, JetPack-lean)
+vendors it verbatim (``JP01_Firmware/controllers/JP01-VCC01/core/
+contract/``), so a third-party import here becomes a forced dependency in
+that repo's requirements. Other contract modules (``topics.py``,
+``capability.py``, ``modules.py``) may use msgspec — they are not vendored.
 """
 
 from __future__ import annotations
 
 import struct
-
-import msgspec
+from dataclasses import dataclass, field
 
 # ── length-prefix framing ────────────────────────────────────────────────
 # struct.Struct format for a 4-byte unsigned length prefix, network
@@ -91,7 +96,8 @@ JP01_AUDIO_CHUNK_SAMPLES = 1024
 
 
 # ── JP01 ZMQ command envelope ─────────────────────────────────────────────
-class JP01CommandEnvelope(msgspec.Struct):
+@dataclass
+class JP01CommandEnvelope:
     """The ``{target, cmd, params}`` JSON shape carried by every command on
     ``contract.ports.JP01_VCC01_CMD_PORT`` /
     ``contract.ports.JP01_VCC01_VISION_REP_PORT``.
@@ -103,10 +109,11 @@ class JP01CommandEnvelope(msgspec.Struct):
     ``SET_DESTINATION``'s ``{host, port}``, ``SET_VOLUME``'s ``{level}``).
 
     Documentation type, not a required encoder — see module docstring.
+    Stdlib dataclass, NOT msgspec: this module gets vendored (see above).
     """
     target: str
     cmd: str
-    params: dict = msgspec.field(default_factory=dict)
+    params: dict = field(default_factory=dict)
 
 
 __all__ = [
