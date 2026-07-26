@@ -76,6 +76,13 @@ class AppSpec:
     autostart: bool = False
     shell_quits_core: bool = True
     config: str = "config.yaml"
+    # The control plane: an ipc socket letting a CLI/GUI in ANOTHER
+    # process inspect and command this app. On by default because a
+    # node-based app you cannot inspect from outside is the thing Mochi
+    # 3.0's host monitor existed to fix. The socket lives under the
+    # user's runtime dir with owner-only permissions; set false for a
+    # locked-down deployment.
+    control: bool = True
     bus: BusSpec = dataclasses.field(default_factory=BusSpec)
     core: CoreSpec = dataclasses.field(default_factory=CoreSpec)
     nodes: list[NodeSpec] = dataclasses.field(default_factory=list)
@@ -114,6 +121,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
     _check_keys(app_raw, {
         "name", "version", "requires_framework", "mode", "event_loop",
         "ui", "single_instance", "autostart", "shell_quits_core", "config",
+        "control",
     }, "[app]")
     _refuse(bool(app_raw.get("name")), "[app] name is required")
 
@@ -128,6 +136,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
         autostart=bool(app_raw.get("autostart", False)),
         shell_quits_core=bool(app_raw.get("shell_quits_core", True)),
         config=str(app_raw.get("config", "config.yaml")),
+        control=bool(app_raw.get("control", True)),
     )
     _refuse(spec.mode in _MODES, f"[app] mode {spec.mode!r} not in {_MODES}")
     _refuse(spec.event_loop in _EVENT_LOOPS,
