@@ -195,7 +195,43 @@ class JaegerApp:
             self._slot_held = False
 
     def _build_bus(self) -> None:
-        self.bus = InProcBus()
+        """Build the bus the manifest asked for.
+
+        ``inproc`` (default) — one process, one queue. Publishing passes
+        REFERENCES, so a 3.6 MB frame costs nothing to hand around. This
+        is the right default and most apps should never change it.
+
+        ``zmq`` — a broker plus a connected bus, so nodes declared
+        ``backend = "subprocess"`` can join from their own interpreter.
+        Isolation costs serialization at the process boundary; it buys a
+        node that cannot take the app down with it.
+
+        Until 0.9 this ignored ``spec.bus.backend`` and always built an
+        InProcBus, which made subprocess nodes unreachable: the manifest
+        validator (correctly) refuses subprocess-on-inproc, and no
+        manifest could produce anything else.
+        """
+        backend = (self.spec.bus.backend or "inproc").lower()
+        if backend == "inproc":
+            self.bus = InProcBus()
+        elif backend == "zmq":
+            from jaeger_os.transport.broker import (
+                DEFAULT_XPUB_ENDPOINT, DEFAULT_XSUB_ENDPOINT, Broker,
+                make_bus_for_node,
+            )
+            xsub = self.spec.bus.xsub or DEFAULT_XSUB_ENDPOINT
+            xpub = self.spec.bus.xpub or DEFAULT_XPUB_ENDPOINT
+            # The broker must be bound BEFORE anything connects — a
+            # connect to an unbound endpoint silently no-ops and the
+            # first publish is dropped.
+            self._broker = Broker(xsub_endpoint=xsub, xpub_endpoint=xpub)
+            self._broker.start()
+            self.bus = make_bus_for_node(
+                xsub_endpoint=xsub, xpub_endpoint=xpub)
+        else:
+            raise ValueError(
+                f"bus backend {backend!r} not implemented in format 0.1 "
+                f"(inproc | zmq)")
         # 0.8 U3: inject this chassis's bus into the brain-side runtime
         # singleton (jaeger_os.nodes.runtime) so ``ensure_tts_node`` /
         # ``ensure_animation_node`` / ``ensure_audio_session_node`` — and
