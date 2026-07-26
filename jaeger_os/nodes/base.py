@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import abc
 import enum
+import os
 import signal
 import sys
 import threading
@@ -106,6 +107,11 @@ class Node(abc.ABC):
         self._stop_event = threading.Event()
         self._error: BaseException | None = None
         self._t_started_ns: int | None = None
+        # OBSERVED I/O, for the bus catalog. A module.yaml declares
+        # intent; these record what the node actually did, and the two
+        # disagreeing is itself worth knowing.
+        self._subscribed: set[str] = set()
+        self._published: set[str] = set()
         # Signal handlers are off by default in tests + when the
         # node runs on a non-main thread (signal raises ValueError
         # in either case).  ``./launch`` flips this on for the main
@@ -121,6 +127,31 @@ class Node(abc.ABC):
                 # thread of the main interpreter.  Tests typically
                 # run nodes on background threads; that's OK.
                 pass
+
+    # ── bus, with observation ────────────────────────────────────
+
+    def subscribe(self, topic: str, callback) -> None:
+        """Subscribe and record it. Subclasses may call
+        ``self.bus.subscribe`` directly, but going through here is what
+        puts the topic in this node's catalog entry."""
+        self._subscribed.add(topic)
+        self.bus.subscribe(topic, callback)
+
+    def unsubscribe(self, topic: str, callback) -> None:
+        self._subscribed.discard(topic)
+        try:
+            self.bus.unsubscribe(topic, callback)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def publish(self, msg) -> None:
+        """Publish and record the topic.
+
+        One set-add on the hot path — negligible beside the msgspec
+        encode a cross-process publish already pays, and it is what
+        makes ``publishes`` real rather than declared."""
+        self._published.add(getattr(msg, "topic", ""))
+        self.bus.publish(msg)
 
     # ── identity ─────────────────────────────────────────────────
 
@@ -185,6 +216,15 @@ class Node(abc.ABC):
             self.setup()
             self._state = NodeState.RUNNING
             self._log(f"running")
+            # Answer catalog requests so a surface attached after boot
+            # still sees this node. Subscribed here rather than in
+            # setup() so it works for every node without subclass
+            # cooperation.
+            try:
+                self.subscribe(topics.SENSE_NODE_META, self._on_meta_request)
+            except Exception:  # noqa: BLE001
+                pass
+            self.announce()
             while not self._stop_event.is_set():
                 try:
                     self.tick()
@@ -247,6 +287,42 @@ class Node(abc.ABC):
         self.request_restart()
 
     # ── liveness heartbeat ────────────────────────────────────────
+
+    def _on_meta_request(self, msg) -> None:
+        """Re-announce when something asks. The request rides the same
+        topic with an empty node name — ignore our own announcements and
+        everyone else's, or nodes would answer each other forever."""
+        if getattr(msg, "node", "") or getattr(msg, "state", "") != "request":
+            return
+        self.announce()
+
+    def announce(self) -> None:
+        """Publish this node's catalog entry on ``/sense/node_meta``.
+
+        Called automatically on reaching RUNNING. Call it again after
+        subscribing late, or in response to a catalog request, so a
+        surface that attached after boot can still see the node.
+
+        Best-effort like the heartbeat: introspection must never be able
+        to take down the thing it describes.
+        """
+        try:
+            self.bus.publish(topics.NodeMeta(
+                node=self.name,
+                node_class=type(self).__name__,
+                state=self._state.value,
+                # Exclude the meta topic itself: every node subscribes
+                # to it for re-announce requests, so reporting it tells
+                # a reader nothing and buries the node's real inputs.
+                subscribes=sorted(
+                    s for s in self._subscribed if s != topics.SENSE_NODE_META),
+                publishes=sorted(t for t in self._published if t),
+                pid=os.getpid(),
+                started_at_ns=self._t_started_ns or 0,
+                node_id=self.name,
+            ))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _publish_heartbeat(self) -> None:
         """Publish a ``topics.NodeHealth`` liveness tick — throttled to

@@ -97,6 +97,12 @@ SENSE_MEDIA_STATE = "/sense/media_state"
 # subscribing to its (large, high-rate) pixel stream.
 SENSE_ANIMATION_FRAME = "/sense/animation_frame"
 SENSE_ANIMATION_STATS = "/sense/animation_stats"
+
+# 0.9 — node introspection. Every node announces what it is and what it
+# talks to, so a live system can be asked what is publishing what
+# without reading anyone's source. This is the bus catalog; ROS gets the
+# same answer from `ros2 topic info`.
+SENSE_NODE_META = "/sense/node_meta"
 SENSE_SKILL_LEVEL_UP = "/sense/skill_level_up"
 SENSE_SKILL_UNLOCKED = "/sense/skill_unlocked"
 SENSE_SKILL_MASTERED = "/sense/skill_mastered"
@@ -358,6 +364,34 @@ class NodeHealth(TopicMessage):
     link_connected: bool = False
     last_controller_rx_age_s: float = 0.0
     detail: str = ""
+
+
+class NodeMeta(TopicMessage):
+    """A node announcing itself: identity, and what it talks to.
+
+    Published once when the node reaches RUNNING, and again on request,
+    so anything that attaches later can rebuild the picture. Together
+    across all nodes these form the **bus catalog** — the answer to
+    "what is running, and what does it publish?" that otherwise requires
+    reading source.
+
+    ``subscribes`` is observed, not declared: the base class records
+    what the node actually subscribed to. A module's ``module.yaml``
+    declares INTENT; this reports REALITY, and the two disagreeing is
+    itself worth knowing.
+
+    ``publishes`` is likewise observed — topics seen leaving this node —
+    so it fills in as the node runs rather than being complete at
+    startup.
+    """
+    topic: Literal["/sense/node_meta"] = SENSE_NODE_META
+    node: str = ""
+    node_class: str = ""       # implementing class, for "which module is this?"
+    state: str = ""            # NodeState at announcement time
+    subscribes: list[str] = msgspec.field(default_factory=list)
+    publishes: list[str] = msgspec.field(default_factory=list)
+    pid: int = 0               # which process — the answer for subprocess nodes
+    started_at_ns: int = 0
 
 
 class MotionCommand(TopicMessage):
@@ -642,6 +676,7 @@ TOPIC_TO_CLASS: dict[str, type[TopicMessage]] = {
     SENSE_MEDIA_STATE: MediaState,
     SENSE_ANIMATION_FRAME: AnimationFrame,
     SENSE_ANIMATION_STATS: AnimationStats,
+    SENSE_NODE_META: NodeMeta,
 }
 
 ALL_TOPICS: tuple[str, ...] = tuple(TOPIC_TO_CLASS.keys())
