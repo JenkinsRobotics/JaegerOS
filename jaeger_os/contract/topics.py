@@ -353,17 +353,50 @@ class EStop(TopicMessage):
     source: str = ""   # "operator" / "agent" / "button" / "supervisor"
 
 
+#: Health severity, the ROS ``diagnostic_msgs`` levels.
+#:
+#: ``STALE`` is deliberately NOT self-reportable: a node that has stopped
+#: heartbeating cannot tell you it stopped. Only a consumer watching the
+#: clock can decide that — see ``jaeger_os.app.health.HealthCache``.
+HEALTH_OK = "OK"
+HEALTH_WARN = "WARN"
+HEALTH_ERROR = "ERROR"
+HEALTH_STALE = "STALE"
+HEALTH_LEVELS = (HEALTH_OK, HEALTH_WARN, HEALTH_ERROR, HEALTH_STALE)
+
+
 class NodeHealth(TopicMessage):
-    """Periodic node liveness heartbeat. ``state`` mirrors
-    ``jaeger_os.nodes.base.NodeState`` values; ``link_connected`` and
-    ``last_controller_rx_age_s`` describe the hardware link when the
-    node owns one (0-default = not applicable)."""
+    """Periodic node liveness heartbeat.
+
+    ``state`` mirrors ``jaeger_os.nodes.base.NodeState``;
+    ``link_connected`` and ``last_controller_rx_age_s`` describe the
+    hardware link when the node owns one (0-default = not applicable).
+
+    ``level`` is severity, separate from ``state``. A node can be
+    RUNNING and unwell — dropping 40% of frames, or erroring every other
+    tick — and without a level it reports exactly what a healthy one
+    does. That is the distinction ROS's diagnostic levels exist for.
+
+    The telemetry fields are measured by the ``Node`` base for EVERY
+    node, not hand-built per module. Mochi 3.0 carried ``fps_target`` /
+    ``memory_mb`` / ``tx_rate_mbps`` in its node base and that turned
+    out to be the right home: any node can be asked whether it is
+    keeping up, without each one inventing its own answer.
+    """
     topic: Literal["/sense/node_health"] = SENSE_NODE_HEALTH
     node: str = ""
     state: str = ""
+    level: str = HEALTH_OK
     link_connected: bool = False
     last_controller_rx_age_s: float = 0.0
     detail: str = ""
+    # ── measured by the Node base ──
+    uptime_s: float = 0.0
+    tick_rate_hz: float = 0.0   # measured, vs whatever tick_interval asked for
+    tx_rate_hz: float = 0.0     # messages published per second
+    msgs_out: int = 0           # cumulative since start
+    tick_errors: int = 0        # cumulative; a rising count is the WARN
+    memory_mb: float = 0.0      # peak RSS for the process
 
 
 class NodeMeta(TopicMessage):

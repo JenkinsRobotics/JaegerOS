@@ -25,6 +25,19 @@ from typing import Any
 from jaeger_os.transport import topics
 
 
+#: A node heartbeats about once a second, so three missed beats is a
+#: node that has stopped, not one that is briefly busy.
+STALE_AFTER_S = 3.0
+
+#: Ascending severity — ``max()`` over this ordering is the rollup rule.
+_SEVERITY_ORDER = (
+    topics.HEALTH_OK,
+    topics.HEALTH_WARN,
+    topics.HEALTH_STALE,   # gone quiet: worse than degraded...
+    topics.HEALTH_ERROR,   # ...but a reported error is worse still
+)
+
+
 class HealthCache:
     """Latest ``topics.NodeHealth`` per node + age accounting.
 
@@ -63,5 +76,48 @@ class HealthCache:
         with self._lock:
             return dict(self._latest)
 
+    # ── severity ─────────────────────────────────────────────────
 
-__all__ = ["HealthCache"]
+    def level_for(self, node: str, *, stale_after_s: float = STALE_AFTER_S,
+                  ) -> str:
+        """Severity for ``node``, including the one a node cannot report.
+
+        A node that has stopped heartbeating cannot tell you it stopped —
+        that judgement needs a consumer watching the clock, which is
+        this. Everything else is the node's own reported level.
+        """
+        with self._lock:
+            msg = self._latest.get(node)
+            ts = self._ts.get(node)
+        if msg is None or ts is None:
+            return topics.HEALTH_STALE
+        if time.time() - ts > stale_after_s:
+            return topics.HEALTH_STALE
+        return getattr(msg, "level", topics.HEALTH_OK) or topics.HEALTH_OK
+
+    def system_level(self, *, stale_after_s: float = STALE_AFTER_S) -> str:
+        """The single answer to "is the robot healthy?".
+
+        Worst level wins. Without this, that question has no answer at
+        all: a caller has to fetch every node and decide for itself what
+        an aggregate means, and each caller decides differently.
+        """
+        levels = [self.level_for(n, stale_after_s=stale_after_s)
+                  for n in self.snapshot()]
+        if not levels:
+            return topics.HEALTH_STALE
+        return max(levels, key=_SEVERITY_ORDER.index)
+
+    def unhealthy(self, *, stale_after_s: float = STALE_AFTER_S,
+                  ) -> dict[str, str]:
+        """Just the nodes that are not OK, and why — what an operator
+        surface shows instead of a wall of green."""
+        out = {}
+        for node in self.snapshot():
+            level = self.level_for(node, stale_after_s=stale_after_s)
+            if level != topics.HEALTH_OK:
+                out[node] = level
+        return out
+
+
+__all__ = ["HealthCache", "STALE_AFTER_S"]
