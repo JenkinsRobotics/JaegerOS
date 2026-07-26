@@ -1,0 +1,226 @@
+# ROS 2 parity review — the five structural categories
+
+> **Measured 2026-07-25** against JaegerOS 0.9 (`jaeger-animation` branch),
+> prompted by building JaegerAnimation as the first out-of-tree engine
+> module. Numbers below are from real runs on this machine, not estimates.
+>
+> Scope: the five categories that define "a framework other things build
+> on", plus the one place JaegerOS deliberately **diverges** from ROS.
+> Verdict per category, then improvements ranked by what they buy.
+
+| # | Category | Verdict |
+|---|---|---|
+| 1 | Node declares its own I/O | **partial** — declarative, unenforced, no introspection, no remapping |
+| 2 | Node owns its own health | **partial** — liveness yes, severity/aggregation no |
+| 3 | Framework provides plumbing | **below parity** — one queue, one thread, no QoS |
+| 4 | App wires it together | **partial** — no remapping, namespaces, or conditionals |
+| 5 | App holds project-unique code | **at parity** |
+| 6 | Agentic I/O | **beyond ROS** — no equivalent exists; ours to define |
+
+---
+
+## 1. Node declares its own I/O — *partial*
+
+**At parity:** `module.yaml`'s `consumes:`/`produces:` is a genuine
+declarative contract, and arguably cleaner than ROS's, where a node's
+topics are discoverable only by reading code or running the node. Ours is
+readable before anything boots — that is what let JaegerAnimation bind to
+a slot without JaegerOS ever naming it.
+
+**Gap 1a — the declaration is not enforced.** Nothing stops a node
+publishing a topic absent from its `produces:`. The manifest becomes
+documentation that silently drifts. *Fix:* a debug-mode bus that warns
+when a publish's topic isn't in the publishing node's declared set. Cheap;
+catches drift the day it happens rather than at integration.
+
+**Gap 1b — no runtime introspection.** ROS 2 ships `ros2 topic list/info/
+hz/echo`. JaegerOS has no way to ask a live system what is publishing
+what, at what rate. Debugging is print statements. *Fix:* a bus-side
+catalog (topic → publishers, subscribers, last-seen, rate) plus a
+`jaeger topics` CLI. One bus means the catalog is nearly free — every
+message already passes one point. Already named in `FRAMEWORK_GAPS.md`
+as the "tag registry"; this review raises its priority: it is the single
+biggest ergonomics gap versus ROS.
+
+**Gap 1c — no remapping or namespaces.** ROS's most-used composition
+feature. Two instances of the same node are made distinct by remapping
+their topics at launch. JaegerOS has none: two animation nodes both
+publish `/sense/animation_frame`, and a subscriber must receive *both*
+and discard by `node_id`. It works, and it wastes the full cost of every
+frame it throws away. This directly blocks the documented two-display
+case (a unit with a face and a status panel). *Fix:* per-node
+`remap = { "/sense/animation_frame" = "/sense/face_frame" }` in the
+manifest, applied at subscribe/publish time.
+
+## 2. Node owns its own health — *partial*
+
+**At parity:** four-phase lifecycle maps 1:1 onto ROS 2 managed nodes,
+`health()` is queryable, `NodeHealth` heartbeats on a topic.
+
+**Gap 2a — no severity.** `NodeHealth` carries `state`, `detail`,
+`link_connected`, `last_controller_rx_age_s`. ROS's `diagnostic_msgs`
+carries a **level**: `OK` / `WARN` / `ERROR` / `STALE`. Without it, a
+supervisor cannot distinguish "running, degraded" from "running, fine" —
+a node dropping 40% of frames reports exactly what a healthy one does.
+*Fix:* add `level: str = "OK"` to `NodeHealth`. Additive, no breakage.
+
+**Gap 2b — no aggregation.** ROS's `diagnostic_aggregator` rolls
+per-node diagnostics into a system view with a single top-level verdict.
+JaegerOS has `HealthCache` but no rollup, so "is the robot healthy?" has
+no single answer. *Fix:* a supervisor-side aggregator publishing
+`/sense/system_health` with the worst level and the reason.
+
+**Gap 2c — health is a pull, telemetry has no home.** `health()` returns
+an opaque dict a supervisor may forward. Anything a *host* wants to
+monitor continuously — framerate, drops, decode time — has nowhere to go.
+JaegerAnimation hit this immediately and the fix was
+`/sense/animation_stats`, a module-owned telemetry topic separate from
+its pixel stream. **That pattern should be the convention:** a module
+publishes its own telemetry topic; health stays liveness.
+
+## 3. Framework provides plumbing — *below parity* ⚠
+
+The weakest category, and the one with measurable cost.
+
+**Gap 3a — one queue, one thread, head-of-line blocking across every
+topic.** `InProcBus` runs all subscribers on a single delivery thread.
+Its own docstring is honest about it: *"a blocking subscriber will
+back-pressure the entire Bus."*
+
+Measured: a subscriber taking 50 ms on `/sense/animation_state` delayed
+an **unrelated** message on `/sense/spoken` by **541 ms**.
+
+That is not a corner case. It means one slow renderer stalls e-stop
+delivery. ROS 2 solves it with executors and callback groups —
+single-threaded by default, multi-threaded when you ask, with explicit
+mutual-exclusion groups.
+
+*Fix, in ascending order:* (i) a thread pool for delivery, (ii)
+per-subscriber queues so a slow consumer only starves itself, (iii)
+callback groups so the operator declares what may run concurrently.
+**(ii) is the highest value-per-line change in this document.**
+
+**Gap 3b — no QoS.** Every topic gets identical best-effort treatment.
+A 3.6 MB video frame and a 200-byte e-stop share one queue at one
+priority. A dropped frame is fine; a dropped e-stop is not, and the bus
+cannot tell them apart. On overflow `publish()` *raises*, where ROS drops
+per the topic's declared policy. Already `FRAMEWORK_GAPS.md` #3; this
+review confirms it with the frame sizes that make it concrete.
+*Fix:* per-topic `reliability` + `depth` in the contract, honoured by the
+bus.
+
+**Gap 3c — cross-process frames pay full serialization.** In-process
+publishing passes **references** — no copy, effectively free (a good
+design nobody should change). The cost lands at the process boundary:
+
+| Geometry | Per frame | Encode | Decode | At 30 fps |
+|---|---|---|---|---|
+| 64×64 (LED matrix) | 16 KB | 0.00 ms | 0.01 ms | 0.5 MB/s |
+| 480×320 (desktop face) | 600 KB | 0.01 ms | 0.01 ms | 17.6 MB/s |
+| 1280×720 | 3.6 MB | 0.14 ms | 0.11 ms | 105 MB/s |
+
+105 MB/s through msgpack for one 720p stream is where a multi-camera or
+multi-face system falls over. ROS 2 has loaned messages and shared-memory
+transport (iceoryx) for exactly this. *Fix (cheap):* let the codec pass
+large `bytes` payloads out-of-band rather than inside the msgpack body.
+*Fix (real):* shared-memory transport for same-host, cross-process
+frames. Only worth building when a second process actually needs frames —
+JP01 renders centrally, so this is not urgent, but it is the ceiling.
+
+**Gap 3d — no intra-process composition.** ROS 2 lets you load several
+nodes into one process specifically to get zero-copy between them.
+JaegerOS's `fused` mode achieves the same thing by default and is
+arguably ahead here — worth noting as a *strength*, not a gap.
+
+## 4. App wires it together — *partial*
+
+**At parity:** `jaeger.toml` is a launch file: declares nodes, tiers,
+backends, restart policy, enablement, surfaces. `slot=` binding is
+genuinely better than ROS launch — swapping a TTS engine means installing
+a different package, with **zero manifest edits**. ROS has no equivalent;
+you would edit the launch file.
+
+**Gap 4a — no remapping / namespaces** (the manifest half of 1c).
+Confirmed absent: zero occurrences in `manifest.py`. This is what blocks
+running two instances of one module cleanly.
+
+**Gap 4b — no conditionals or substitutions.** ROS launch has
+`IfCondition`, `LaunchConfiguration`, argument passing, includes.
+JaegerOS's answer is "a different shape is a different manifest" —
+defensible, and it avoids launch-file spaghetti, but it means
+`jaeger.toml` and `jaeger.windowed.toml` duplicate everything that is
+common between them. *Fix:* manifest includes/inheritance — one base,
+thin overlays. Not conditionals; just composition.
+
+**Gap 4c — no lifecycle transitions in the manifest.** Nodes have a
+four-phase lifecycle, but the manifest can only say `enabled`. ROS 2
+launch can drive configure → activate. *Fix:* `initial_state = "configured"`
+so a node can be loaded-but-inactive — the shape a hot-standby or
+operator-armed node needs.
+
+## 5. App holds project-unique code — *at parity*
+
+The workspace/project tier matches a ROS application package. No gap
+found. `Jaeger-Template`'s `workspace/` shape is if anything more
+prescriptive than ROS's, which is a virtue for a young ecosystem.
+
+## 6. Agentic I/O — *beyond ROS, and the point*
+
+ROS has no equivalent of `tools:`. Services and actions are the closest
+analogue, but they exist for other *nodes*, not for a model.
+
+The operator's framing (2026-07-25) is the design intent worth writing
+down: **a module exposes two audiences over one capability.** The general
+I/O — topics — serves any consumer, exactly as ROS would. The `tools:`
+declaration serves an *agent*, and can be shaped for what a model is good
+at: coarse-grained, named, described, permission-tiered, with results
+phrased for a language model rather than a control loop.
+
+You might use JaegerKokoroTTS from a plain Python project and drive
+`/act/speech` directly. An agent instead calls `text_to_speech`, and
+gets an interface designed for it. Same engine, two pipelines.
+
+This is not ROS parity and should never be measured against it. It is
+the ecosystem's own contribution, and how it evolves is an open question
+the roadmap should own rather than settle now.
+
+**This convention already shipped — it is not a proposal.** Both 0.9
+engine modules declare all three surfaces, and `module.yaml.example`
+documents the pattern:
+
+| Module | topics | tools | config |
+|---|---|---|---|
+| `kokoro_tts` | `/act/speech`, `/act/speech_stop` → `/sense/spoken`, `/sense/tts_chunk` | `text_to_speech` | `kokoro_tts` |
+| `whisper_stt` | → `/sense/transcript`, `/sense/user_speech_start` | `listen` | `whisper_stt` |
+
+JaegerAnimation shipped with `tools: []` and no `config:`, which broke a
+convention that already existed rather than exposing a gap in it. The
+reasoning was that driving a face means knowing what "happy" maps to —
+but that conflated the *mechanism* (`play_animation(asset, adapter)`,
+persona-free, same vocabulary already on the bus) with the *policy*
+(`set_avatar_state(emotion)`, which needs a character's emotion→asset
+table). Only the second belongs to the consumer. Corrected in the module.
+
+The one genuinely new part is **telemetry**: neither sibling publishes a
+stats topic, because neither is a continuous-rate producer. An engine
+emitting 30 frames/second needs a way to report whether it is keeping up,
+and `/sense/animation_stats` is the first instance. Worth generalizing
+into the convention as modules get rate-sensitive, not before.
+
+---
+
+## Ranked improvements
+
+| Rank | Change | Category | Why |
+|---|---|---|---|
+| 1 | Per-subscriber queues | 3a | Kills 541 ms cross-topic stalls. Highest value per line in this doc. |
+| 2 | Bus catalog + `jaeger topics` | 1b | Biggest ergonomics gap vs ROS; one bus makes it nearly free. |
+| 3 | Topic remapping | 1c/4a | Unblocks multiple instances of one module; stops wasted delivery. |
+| 4 | `level` on `NodeHealth` + aggregator | 2a/2b | "Is the robot healthy?" currently has no answer. |
+| 5 | Per-topic QoS | 3b | An e-stop and a video frame must not be equals. |
+| 6 | Module telemetry topic convention | 2c/6 | Already proven by `/sense/animation_stats`; make it the rule. |
+| 7 | Manifest includes/inheritance | 4b | Removes duplication between manifest shapes. |
+| 8 | Out-of-band bytes in the codec | 3c | 105 MB/s at 720p30 is the ceiling; defer until a 2nd process needs frames. |
+
+**Nothing here is built.** Items 1–5 are framework-tier and several are
+contract changes needing sign-off per `CONVENTIONS.md`.
