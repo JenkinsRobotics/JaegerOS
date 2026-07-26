@@ -45,12 +45,18 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import logging
 import pathlib
 import sys
 
 import msgspec
 
 from jaeger_os.contract.modules import MODULE_KINDS, ModuleSpec
+
+# stdlib logging, not jaeger_os.app.logging: core/ does not import app/
+# (the layering test enforces the tiers) and discovery runs at boot,
+# before any bus exists to publish a LogLine on.
+_log = logging.getLogger(__name__)
 
 # The directories module.yaml files live under (or, for AGENT_DIR, IS
 # one). Derived the same way (relative to this file, not cwd) so
@@ -86,12 +92,27 @@ def _external_module_roots() -> tuple[pathlib.Path, ...]:
     roots: list[pathlib.Path] = []
     try:
         eps = importlib.metadata.entry_points(group=_MODULE_ROOTS_GROUP)
-    except Exception:  # noqa: BLE001 — a broken metadata index shouldn't
-        return ()      # take down discovery for everyone else.
+    except Exception as exc:  # noqa: BLE001 — a broken metadata index
+        _log.warning(                     # shouldn't take down discovery
+            "module discovery: cannot read the entry-point index (%s: %s)"
+            " — no out-of-tree modules will be found",
+            type(exc).__name__, exc,
+        )
+        return ()
     for ep in eps:
         try:
             contributed = ep.load()()
-        except Exception:  # noqa: BLE001 — one bad contributor, not fatal
+        except Exception as exc:  # noqa: BLE001 — one bad contributor,
+            # not fatal for the others, but NEVER silent: an installed
+            # package whose entry point raises is a broken install, and
+            # before this it vanished from discovery with no symptom
+            # beyond a KeyError at some unrelated call site.
+            _log.warning(
+                "module discovery: %r is installed but its entry point "
+                "%s failed to load (%s: %s) — its modules will not be "
+                "found. This is a broken install, not a missing package.",
+                ep.name, ep.value, type(exc).__name__, exc,
+            )
             continue
         for r in contributed:
             roots.append(pathlib.Path(r))
