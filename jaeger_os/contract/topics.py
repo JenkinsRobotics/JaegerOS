@@ -32,7 +32,7 @@ Adding a new topic
 1. Add an ``UPPER_SNAKE_CASE`` constant.
 2. Add a :class:`msgspec.Struct` subclass that inherits
    :class:`TopicMessage`, with
-   ``topic: Literal[CONSTANT] = CONSTANT``.
+   ``topic: str = CONSTANT``.
 3. Register it in :data:`TOPIC_TO_CLASS`.
 4. Only bump ``topic_v`` (default 1) on breaking payload changes;
    add a migration note in the docstring.
@@ -150,7 +150,7 @@ class AudioInFrame(TopicMessage):
     """Raw mic samples from an audio_in node.  Binary payload —
     intended for MessagePack on the wire (msgspec encodes ``bytes``
     natively; JSON would need a base64 hop)."""
-    topic: Literal["/sense/audio_in"] = SENSE_AUDIO_IN
+    topic: str = SENSE_AUDIO_IN
     samples: bytes = b""  # float32 little-endian PCM
     sample_rate: int = 16000
     channels: int = 1
@@ -158,7 +158,7 @@ class AudioInFrame(TopicMessage):
 
 class Transcript(TopicMessage):
     """STT output for a finalized utterance."""
-    topic: Literal["/sense/transcript"] = SENSE_TRANSCRIPT
+    topic: str = SENSE_TRANSCRIPT
     text: str = ""
     confidence: float = 0.0   # 0..1; 0.0 = unknown
     language: str = "en"
@@ -182,7 +182,7 @@ class UserSpeechStart(TopicMessage):
     realtime interruption/barge-in and arrives before Whisper finalizes
     a phrase; transcript is the later semantic user utterance.
     """
-    topic: Literal["/sense/user_speech_start"] = SENSE_USER_SPEECH_START
+    topic: str = SENSE_USER_SPEECH_START
 
 
 class GateDecision(TopicMessage):
@@ -208,7 +208,7 @@ class GateDecision(TopicMessage):
     input pipeline.  This topic exists so the operator sees what
     the gate decided without the brain having to know voice exists.
     """
-    topic: Literal["/sense/gate_decision"] = SENSE_GATE_DECISION
+    topic: str = SENSE_GATE_DECISION
     accepted: bool = False
     text: str = ""
     reason: str = ""
@@ -234,7 +234,7 @@ class CameraFrame(TopicMessage):
     topic, same schema; only ``camera_id`` distinguishes sources
     when multiple cameras run at once.
     """
-    topic: Literal["/sense/camera_frame"] = SENSE_CAMERA_FRAME
+    topic: str = SENSE_CAMERA_FRAME
     image_w: int = 0
     image_h: int = 0
     encoding: str = "jpeg"  # "jpeg" | "png" | "raw_bgr8" | "raw_rgb8"
@@ -245,7 +245,7 @@ class CameraFrame(TopicMessage):
 
 class TouchReading(TopicMessage):
     """Contact-sensor reading from skin / bumpers."""
-    topic: Literal["/sense/touch"] = SENSE_TOUCH
+    topic: str = SENSE_TOUCH
     sensor_id: str = ""
     in_contact: bool = False
     force_n: float = 0.0
@@ -253,7 +253,7 @@ class TouchReading(TopicMessage):
 
 class ProprioReading(TopicMessage):
     """Encoder + IMU state from JP01-MC01 (ESP32 motion controller)."""
-    topic: Literal["/sense/proprio"] = SENSE_PROPRIO
+    topic: str = SENSE_PROPRIO
     joints_rad: list[float] = msgspec.field(default_factory=list)
     joints_vel_rps: list[float] = msgspec.field(default_factory=list)
     imu_quat: list[float] = msgspec.field(default_factory=list)
@@ -267,7 +267,7 @@ class SpokenAck(TopicMessage):
     audio_out node finishes playing the synthesized clip.  The brain's
     text_to_speech tool waits on this (correlation_id-matched) before
     returning to the agent loop."""
-    topic: Literal["/sense/spoken"] = SENSE_SPOKEN
+    topic: str = SENSE_SPOKEN
     ok: bool = False
     duration_s: float = 0.0
     reason: str | None = None  # populated when ok=False
@@ -288,7 +288,7 @@ class TtsChunk(TopicMessage):
     want decibels or raw samples should request a different topic
     (not yet defined).
     """
-    topic: Literal["/sense/tts_chunk"] = SENSE_TTS_CHUNK
+    topic: str = SENSE_TTS_CHUNK
     amplitude: float = 0.0          # 0.0..1.0
     is_final: bool = False          # True on the last chunk of an utterance
 
@@ -302,7 +302,7 @@ class TraceStep(TopicMessage):
     ``dur_s`` is the step's own duration; the terminal ``answer`` step
     carries the whole turn's wall time.  ``detail`` is a short (<=200
     char) input/output preview, never the full payload."""
-    topic: Literal["/sense/trace_step"] = SENSE_TRACE_STEP
+    topic: str = SENSE_TRACE_STEP
     turn_id: int = 0
     step_seq: int = 0
     kind: str = ""        # input | think | tool | answer
@@ -320,7 +320,7 @@ class SpeechCommand(TopicMessage):
     """Brain → tts: speak the given text.  Set ``correlation_id`` to
     match against the :class:`SpokenAck` reply (the tool-RPC
     pattern)."""
-    topic: Literal["/act/speech"] = ACT_SPEECH
+    topic: str = ACT_SPEECH
     text: str = ""
     voice: str = "af_heart"
     rate: float = 1.0  # 1.0 = normal speed
@@ -329,7 +329,7 @@ class SpeechCommand(TopicMessage):
 class AudioOutFrame(TopicMessage):
     """Synthesized audio frames bound for the speaker.  Binary
     payload; published by the tts node, consumed by audio_out."""
-    topic: Literal["/act/audio_out"] = ACT_AUDIO_OUT
+    topic: str = ACT_AUDIO_OUT
     samples: bytes = b""  # float32 little-endian PCM
     sample_rate: int = 24000
     channels: int = 1
@@ -347,7 +347,7 @@ class EStop(TopicMessage):
     receipt, and motion capabilities refuse while latched. Release
     (``engaged=False``) is an explicit operator action — the framework
     never auto-releases."""
-    topic: Literal["/act/estop"] = ACT_ESTOP
+    topic: str = ACT_ESTOP
     engaged: bool = True
     reason: str = ""
     source: str = ""   # "operator" / "agent" / "button" / "supervisor"
@@ -383,7 +383,7 @@ class NodeHealth(TopicMessage):
     out to be the right home: any node can be asked whether it is
     keeping up, without each one inventing its own answer.
     """
-    topic: Literal["/sense/node_health"] = SENSE_NODE_HEALTH
+    topic: str = SENSE_NODE_HEALTH
     node: str = ""
     state: str = ""
     level: str = HEALTH_OK
@@ -417,7 +417,7 @@ class NodeMeta(TopicMessage):
     so it fills in as the node runs rather than being complete at
     startup.
     """
-    topic: Literal["/sense/node_meta"] = SENSE_NODE_META
+    topic: str = SENSE_NODE_META
     node: str = ""
     node_class: str = ""       # implementing class, for "which module is this?"
     state: str = ""            # NodeState at announcement time
@@ -436,7 +436,7 @@ class MotionCommand(TopicMessage):
         * waypoint — set ``use_waypoint=True`` and ``target_xy`` to
           [x, y] in metres (frame TBD by motor_ctrl).
     """
-    topic: Literal["/act/motion"] = ACT_MOTION
+    topic: str = ACT_MOTION
     linear_x_mps: float = 0.0
     linear_y_mps: float = 0.0
     angular_z_rps: float = 0.0
@@ -459,7 +459,7 @@ class SpeechStop(TopicMessage):
     state.  Pass ``correlation_id`` if you want the ack to be tied
     back, otherwise the node uses whatever it's currently working
     on."""
-    topic: Literal["/act/speech_stop"] = ACT_SPEECH_STOP
+    topic: str = ACT_SPEECH_STOP
     reason: str = "interrupted"
 
 
@@ -470,7 +470,7 @@ class LightCommand(TopicMessage):
     playback shape; "solid" holds the colour, "pulse"/"rainbow"
     animate, "off" blanks the strip.  ``duration_ms=0`` means hold
     until the next command."""
-    topic: Literal["/act/light"] = ACT_LIGHT
+    topic: str = ACT_LIGHT
     strip_id: str = "default"
     rgb: list[int] = msgspec.field(default_factory=lambda: [0, 0, 0])
     pattern: str = "solid"  # "solid" | "pulse" | "rainbow" | "off"
@@ -491,7 +491,7 @@ class AnimationCommand(TopicMessage):
 
     Mochi parity: ImageHandler, GifHandler, etc.  See
     dev/docs/library_review/mochi_demo.md for the vendoring map."""
-    topic: Literal["/act/animation"] = ACT_ANIMATION
+    topic: str = ACT_ANIMATION
     adapter: str = "image"
     asset_path: str = ""
     duration_ms: int = 0
@@ -500,7 +500,7 @@ class AnimationCommand(TopicMessage):
 
 class AnimationStop(TopicMessage):
     """Stop the currently playing animation; revert to idle/default."""
-    topic: Literal["/act/animation_stop"] = ACT_ANIMATION_STOP
+    topic: str = ACT_ANIMATION_STOP
 
 
 class MediaCommand(TopicMessage):
@@ -508,7 +508,7 @@ class MediaCommand(TopicMessage):
     node decodes it to RGBA frames streamed as ``MediaFrame``.  ``loop``
     repeats gif/video; an image is a single held frame.  A new command
     preempts the current clip."""
-    topic: Literal["/act/media"] = ACT_MEDIA
+    topic: str = ACT_MEDIA
     path: str = ""
     loop: bool = True
 
@@ -517,7 +517,7 @@ class MediaFrame(TopicMessage):
     """media_node → renderer: one RGBA8 frame (``width*height*4`` bytes).
     The floating media player subscribes in-process; the same frame rides
     the ZMQ bus over TCP to a device node (e.g. a Jetson)."""
-    topic: Literal["/sense/media_frame"] = SENSE_MEDIA_FRAME
+    topic: str = SENSE_MEDIA_FRAME
     data: bytes = b""
     width: int = 0
     height: int = 0
@@ -525,7 +525,7 @@ class MediaFrame(TopicMessage):
 
 class MediaState(TopicMessage):
     """media_node → surfaces: playback state for the current clip."""
-    topic: Literal["/sense/media_state"] = SENSE_MEDIA_STATE
+    topic: str = SENSE_MEDIA_STATE
     path: str = ""
     kind: str = ""
     playing: bool = False
@@ -569,7 +569,7 @@ class AnimationFrame(TopicMessage):
     ends from a separate topic with no ordering guarantee.  The
     envelope's inherited ``seq`` lets a consumer detect drops.
     """
-    topic: Literal["/sense/animation_frame"] = SENSE_ANIMATION_FRAME
+    topic: str = SENSE_ANIMATION_FRAME
     data: bytes = b""
     width: int = 0
     height: int = 0
@@ -589,7 +589,7 @@ class AnimationStats(TopicMessage):
     constrained hardware — an engine can render far faster than a wire
     can carry, and the gap is invisible without this.
     """
-    topic: Literal["/sense/animation_stats"] = SENSE_ANIMATION_STATS
+    topic: str = SENSE_ANIMATION_STATS
     adapter: str = ""          # adapter currently bound ("gif", "math", ...)
     asset_path: str = ""       # what is playing, "" when idle
     width: int = 0
@@ -613,7 +613,7 @@ class TimelineCommand(TopicMessage):
     its events.
 
     See dev/docs/avatar/0.5.0_timeline_schema.md for the schema."""
-    topic: Literal["/act/timeline"] = ACT_TIMELINE
+    topic: str = ACT_TIMELINE
     name: str = ""                # named timeline from instance dir; "" → inline
     timeline_json: str = ""       # serialised when inline
     loop: bool = False
@@ -622,7 +622,7 @@ class TimelineCommand(TopicMessage):
 class AnimationState(TopicMessage):
     """Animation node → bus: current state for the operator / UI /
     visualisation to observe."""
-    topic: Literal["/sense/animation_state"] = SENSE_ANIMATION_STATE
+    topic: str = SENSE_ANIMATION_STATE
     adapter: str = ""
     asset_path: str = ""
     state: str = "idle"           # "idle" | "playing" | "stopping"
@@ -633,7 +633,7 @@ class AnimationState(TopicMessage):
 class TimelineProgress(TopicMessage):
     """Animation node / timeline runner → bus: timeline scheduling
     progress.  Lets the brain know when scripted sequences finish."""
-    topic: Literal["/sense/timeline_progress"] = SENSE_TIMELINE_PROGRESS
+    topic: str = SENSE_TIMELINE_PROGRESS
     timeline_name: str = ""
     state: str = "running"        # "running" | "complete" | "interrupted"
     elapsed_ms: int = 0
@@ -647,7 +647,7 @@ class XpAwarded(TopicMessage):
     eventual visualisation surfaces.
 
     See dev/docs/skills/SKILL_TREE.md for the XP-progression contract."""
-    topic: Literal["/sense/xp_awarded"] = SENSE_XP_AWARDED
+    topic: str = SENSE_XP_AWARDED
     skill_id: str = ""
     amount: int = 0
     reason: str = ""
@@ -657,7 +657,7 @@ class XpAwarded(TopicMessage):
 class SkillLevelUp(TopicMessage):
     """Skill-tree level-up event.  Fired by the registry when a skill
     crosses its xp_to_next_level threshold."""
-    topic: Literal["/sense/skill_level_up"] = SENSE_SKILL_LEVEL_UP
+    topic: str = SENSE_SKILL_LEVEL_UP
     skill_id: str = ""
     new_level: int = 0
 
@@ -666,13 +666,13 @@ class SkillUnlocked(TopicMessage):
     """Skill-tree unlock event.  Fired when a skill's prerequisites
     are all satisfied, transitioning it from ``locked`` →
     ``available``."""
-    topic: Literal["/sense/skill_unlocked"] = SENSE_SKILL_UNLOCKED
+    topic: str = SENSE_SKILL_UNLOCKED
     skill_id: str = ""
 
 
 class SkillMastered(TopicMessage):
     """Skill-tree mastery event.  Fired when XP crosses xp_to_mastery."""
-    topic: Literal["/sense/skill_mastered"] = SENSE_SKILL_MASTERED
+    topic: str = SENSE_SKILL_MASTERED
     skill_id: str = ""
 
 
@@ -718,10 +718,29 @@ ALL_TOPICS: tuple[str, ...] = tuple(TOPIC_TO_CLASS.keys())
 def class_for_topic(topic: str) -> type[TopicMessage]:
     """Look up the msgspec.Struct subclass for a topic string.
 
-    Raises ``KeyError`` for unknown topics — call sites should treat
-    this as a hard error (an unknown topic indicates schema drift,
-    not a transient miss)."""
-    return TOPIC_TO_CLASS[topic]
+    Resolves INSTANCE paths as well as registered ones: the contract
+    registers a canonical path (no instance), and a live topic finds it
+    by dropping its instance segment.
+
+        /sensor/camera/image_raw        <- registered, once
+        /sensor/camera/cam0/image_raw   <- resolves to the same class
+        /sensor/camera/cam1/image_raw   <- and so does this
+
+    That is what lets an instance id be runtime data the contract has
+    never seen, which is the whole reason a hierarchy is usable.
+
+    Raises ``KeyError`` for genuinely unknown topics — call sites should
+    treat that as schema drift, not a transient miss."""
+    cls = TOPIC_TO_CLASS.get(topic)
+    if cls is not None:
+        return cls
+    from jaeger_os.contract.paths import canonical
+    canon = canonical(topic)
+    if canon != topic:
+        cls = TOPIC_TO_CLASS.get(canon)
+        if cls is not None:
+            return cls
+    raise KeyError(topic)
 
 
 __all__ = [

@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 
+from jaeger_os.contract.paths import SEP
 from jaeger_os.contract.qos import RELIABLE, qos_for
 from jaeger_os.transport import topics
 from jaeger_os.transport.bus import Bus, SubscriberFn
@@ -76,12 +77,26 @@ class InProcBus(Bus):
         self._depth_override = max(1, int(maxsize)) if maxsize else None
         self._subs_lock = threading.Lock()
         self._subscribers: dict[str, list["_Subscription"]] = {}
+        # Prefix subscriptions kept separate so the exact-match path
+        # stays a single dict lookup.
+        self._prefix_subs: dict[str, list["_Subscription"]] = {}
         self._closed = False
 
     # ── publish / subscribe ──────────────────────────────────────
 
     def publish(self, msg: topics.TopicMessage) -> None:
-        """Hand ``msg`` to every subscriber's own queue and return.
+        """Hand ``msg`` to every matching subscriber's queue and return.
+
+        Matching is PREFIX-based, mirroring ZMQ SUB semantics exactly, so
+        a hierarchy behaves the same on both transports:
+
+            /sensor/                    every sensor
+            /sensor/camera/             every camera
+            /sensor/camera/cam0/        one camera
+
+        Behaviour diverging between ``inproc`` and ``zmq`` would be a
+        trap — code that worked fused would break the moment a node was
+        moved to its own process.
 
         Never runs a callback, so publish latency is independent of how
         slow any subscriber is. Drops on a closed bus (shutdown is not
@@ -89,22 +104,43 @@ class InProcBus(Bus):
         """
         if self._closed:
             return
+        topic = msg.topic
         with self._subs_lock:
-            subs = list(self._subscribers.get(msg.topic, ()))
+            # Exact subscribers are the overwhelmingly common case and
+            # cost one dict hit. Prefix subscriptions are scanned only
+            # if any exist at all, so a system that never uses the
+            # hierarchy pays nothing for it.
+            subs = list(self._subscribers.get(topic, ()))
+            if self._prefix_subs:
+                for prefix, plist in self._prefix_subs.items():
+                    if topic.startswith(prefix):
+                        subs.extend(plist)
         for sub in subs:
             sub.offer(msg)
 
     def subscribe(self, topic: str, callback: SubscriberFn) -> None:
+        """Subscribe to an exact topic, or to a PREFIX ending in "/".
+
+        A trailing separator is what distinguishes the two, and it is
+        required for prefixes: without it ``/sensor/cam`` would match
+        ``/sensor/camera/...`` and silently deliver a stream nobody
+        asked for.
+        """
         policy = qos_for(topic)
         depth = self._depth_override or policy.depth
         sub = _Subscription(topic, callback, depth, policy.reliability)
         with self._subs_lock:
-            self._subscribers.setdefault(topic, []).append(sub)
+            if topic.endswith(SEP):
+                self._prefix_subs.setdefault(topic, []).append(sub)
+            else:
+                self._subscribers.setdefault(topic, []).append(sub)
         sub.start()
 
     def unsubscribe(self, topic: str, callback: SubscriberFn) -> None:
+        table = (self._prefix_subs if topic.endswith(SEP)
+                 else self._subscribers)
         with self._subs_lock:
-            subs = self._subscribers.get(topic)
+            subs = table.get(topic)
             if not subs:
                 return
             match = next((s for s in subs if s.callback == callback), None)
@@ -121,6 +157,7 @@ class InProcBus(Bus):
         """
         with self._subs_lock:
             items = [(t, list(s)) for t, s in self._subscribers.items()]
+            items += [(t, list(s)) for t, s in self._prefix_subs.items()]
         out: dict[str, dict[str, int]] = {}
         for topic, subs in items:
             out[topic] = {
@@ -175,7 +212,9 @@ class InProcBus(Bus):
         self._closed = True
         with self._subs_lock:
             subs = [s for lst in self._subscribers.values() for s in lst]
+            subs += [s for lst in self._prefix_subs.values() for s in lst]
             self._subscribers.clear()
+            self._prefix_subs.clear()
         for sub in subs:
             sub.stop()
 

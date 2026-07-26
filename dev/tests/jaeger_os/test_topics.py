@@ -154,17 +154,69 @@ def test_extra_fields_are_rejected_at_decode(cls):
 
 @pytest.mark.parametrize("cls", _REGISTERED)
 def test_topic_field_rejected_when_mismatched(cls):
-    """A wire payload claiming the wrong topic for the class must
-    fail decode — msgspec validates Literal types."""
-    canonical = msgspec.json.encode(cls())
-    # Replace the topic value with a known-different one.
-    other_topic = next(t for t in topics.ALL_TOPICS if t != cls().topic)
-    bad = canonical.replace(
-        f'"topic":"{cls().topic}"'.encode(),
-        f'"topic":"{other_topic}"'.encode(),
-    )
-    with pytest.raises(msgspec.ValidationError):
-        msgspec.json.decode(bad, type=cls)
+    """A wire payload claiming the wrong topic for its class must fail
+    decode.
+
+    This used to be free: ``topic`` was ``Literal[ONE_VALUE]`` and
+    msgspec enforced it. That pin had to go so a hierarchy could work —
+    ``/sensor/camera/cam0/image_raw`` must decode as the same class as
+    ``/sensor/camera/image_raw``, and a Literal cannot express "this
+    value or any instance of it".
+
+    The guarantee did not go with it. It moved to ``codec.decode``,
+    which compares CANONICAL forms — so this tests the path a message
+    actually travels rather than a raw msgspec call, and is strictly
+    stronger: it still refuses a mismatch, and now also permits
+    instances.
+    """
+    from jaeger_os.transport.codec import decode, is_binary_topic
+
+    own_topic = cls().topic
+    other_topic = next(t for t in topics.ALL_TOPICS if t != own_topic)
+    # Encode in the format DECODE will use. encode() picks JSON vs
+    # msgpack from msg.topic, decode() from its argument — so using
+    # encode() here would trip a FORMAT mismatch before the topic check
+    # and prove nothing about the topic check.
+    msg = cls(topic=other_topic)
+    wire = (msgspec.msgpack.encode(msg) if is_binary_topic(own_topic)
+            else msgspec.json.encode(msg))
+    with pytest.raises(msgspec.ValidationError, match="does not belong"):
+        decode(wire, own_topic)
+
+
+def test_an_instance_path_decodes_as_its_canonical_class():
+    """The capability the Literal pin blocked: an instance id is
+    runtime data the contract has never seen, and must still decode."""
+    from jaeger_os.transport.codec import decode, encode
+
+    topics.TOPIC_TO_CLASS.setdefault(
+        "/sensor/camera/image_raw", topics.CameraFrame)
+    live = "/sensor/camera/cam7/image_raw"
+    msg = topics.CameraFrame(topic=live, camera_id="cam7",
+                             frame_bytes=b"\x00" * 16)
+    back = decode(encode(msg), live)
+    assert isinstance(back, topics.CameraFrame)
+    assert back.topic == live and back.camera_id == "cam7"
+
+
+def test_a_binary_topic_stays_binary_for_every_instance():
+    """Otherwise a frame of pixels would silently fall back to JSON.
+
+    Uses a hierarchical name registered here rather than a shipped one:
+    the path machinery is in place, but the contract's own topics are
+    still flat. Migrating them is the next step, and this pins the
+    behaviour it depends on."""
+    from jaeger_os.transport import codec
+
+    canon = "/sensor/camera/image_raw"
+    original = codec.BINARY_TOPICS
+    codec.BINARY_TOPICS = frozenset(original | {canon})
+    try:
+        assert codec.is_binary_topic(canon)
+        assert codec.is_binary_topic("/sensor/camera/cam0/image_raw")
+        assert not codec.is_binary_topic("/sensor/camera/cam0/some_text")
+    finally:
+        codec.BINARY_TOPICS = original
 
 
 # ── per-class field semantics ─────────────────────────────────────
