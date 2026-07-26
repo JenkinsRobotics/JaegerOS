@@ -235,16 +235,71 @@ shape to leave on.
 
 ## Ranked improvements
 
-| Rank | Change | Category | Why |
-|---|---|---|---|
-| 1 | Per-subscriber queues | 3a | Kills 541 ms cross-topic stalls. Highest value per line in this doc. |
-| 2 | Bus catalog + `jaeger topics` | 1b | Biggest ergonomics gap vs ROS; one bus makes it nearly free. |
-| 3 | Topic remapping | 1c/4a | Unblocks multiple instances of one module; stops wasted delivery. |
-| 4 | `level` on `NodeHealth` + aggregator | 2a/2b | "Is the robot healthy?" currently has no answer. |
-| 5 | Per-topic QoS | 3b | An e-stop and a video frame must not be equals. |
-| 6 | Module telemetry topic convention | 2c/6 | Already proven by `/sense/animation_stats`; make it the rule. |
-| 7 | Manifest includes/inheritance | 4b | Removes duplication between manifest shapes. |
-| 8 | Out-of-band bytes in the codec | 3c | 105 MB/s at 720p30 is the ceiling; defer until a 2nd process needs frames. |
+| Rank | Change | Status |
+|---|---|---|
+| 1 | Per-subscriber queues | ✅ `469a85a` — **534 ms → 0.1 ms** |
+| 2 | Bus catalog + external query | ✅ `b9b3d5c` + `a73c777` |
+| 3 | Topic remapping | ⛔ **blocked — needs a wire decision, see below** |
+| 4 | `level` on `NodeHealth` + aggregator | ✅ `7c237ef` |
+| 5 | Per-topic QoS | ✅ `92cd519` |
+| 6 | Module telemetry convention | ✅ `7c237ef` — landed BETTER than proposed: in the `Node` base, so every node gets it rather than each module reinventing it |
+| 7 | Manifest includes/inheritance | ⬜ open — convenience |
+| 8 | Out-of-band bytes in the codec | ⬜ open — only matters when a 2nd process needs frames |
 
-**Nothing here is built.** Items 1–5 are framework-tier and several are
-contract changes needing sign-off per `CONVENTIONS.md`.
+Five of eight, including every one ranked high-value. Also shipped and
+not on the original list: the `[bus] backend` wiring (`c3d7a05`), which
+made `backend = "subprocess"` reachable at all and fixed a zmq shutdown
+deadlock.
+
+---
+
+## Gap 3 — why remapping is not a small change
+
+Investigated 2026-07-26 and **deliberately not built**: it is a wire
+change, and the wire is the one thing with a downstream consumer that
+pins it.
+
+In ROS the topic NAME and the message TYPE are separate, which is what
+makes `-r /old:=/new` cheap. Here they are **fused**:
+
+```python
+# zmq_bus.publish — frame 0 of the wire IS msg.topic
+self._pub.send_multipart([msg.topic.encode("utf-8"), wire])
+
+# and the receive side picks the class BY that name
+msg = decode(payload, topic)
+```
+
+`msg.topic` is a pinned `Literal`, so it cannot honestly say anything
+else. Publishing under a remapped name therefore breaks decoding —
+verified:
+
+```
+decode under its real topic : AnimationFrame
+decode under a remapped name: KeyError: '/sense/face_matrix_frame'
+```
+
+Three ways out, none of them small:
+
+1. **Carry the type separately** — three wire frames
+   (`[routing_name, type_name, payload]`) instead of two. Clean, and
+   what ROS effectively does. But it is a wire-format change, and
+   JP01's VCC01 **vendors** the wire contract with a drift-hash test;
+   this breaks that on both sides at once.
+2. **In-process remapping only.** Small and would serve the two-display
+   case today, since both instances share a process. Rejected as a
+   trap: it would work until someone set `backend = "subprocess"`, then
+   fail in a way that looks like a bus bug.
+3. **Register remapped names in the contract.** Defeats the point —
+   remapping exists precisely so an app can name topics the contract
+   never anticipated.
+
+**Recommendation: option 1, at a wire-version bump, coordinated with
+JP01.** Not urgent: nothing today runs two instances of one module. The
+documented two-display case in JaegerAnimation's design is the trigger,
+and it can be met in-process meanwhile by two node instances publishing
+to two already-declared topics.
+
+Until then, `node_id` on the envelope distinguishes instances. A
+subscriber must receive and discard, which is the waste this gap
+describes — real, and cheaper than a premature wire change.
