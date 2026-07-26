@@ -45,6 +45,7 @@ that ``forbid_unknown_fields=True`` catches typos at decode time.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Literal
 
 import msgspec
@@ -87,6 +88,15 @@ SENSE_XP_AWARDED = "/sense/xp_awarded"
 ACT_MEDIA = "/act/media"
 SENSE_MEDIA_FRAME = "/sense/media_frame"
 SENSE_MEDIA_STATE = "/sense/media_state"
+
+# 0.9 — the animation module's own outputs.  An engine module is
+# responsible for declaring every input and output a host might want to
+# drive or monitor; the framework only provides the pub/sub.  Rendered
+# pixels and render telemetry are two different things and get two
+# different topics, so a host can monitor a face's health without
+# subscribing to its (large, high-rate) pixel stream.
+SENSE_ANIMATION_FRAME = "/sense/animation_frame"
+SENSE_ANIMATION_STATS = "/sense/animation_stats"
 SENSE_SKILL_LEVEL_UP = "/sense/skill_level_up"
 SENSE_SKILL_UNLOCKED = "/sense/skill_unlocked"
 SENSE_SKILL_MASTERED = "/sense/skill_mastered"
@@ -455,6 +465,76 @@ class MediaState(TopicMessage):
     reason: str = "interrupted"
 
 
+@dataclass
+class FrameBuffer:
+    """One rendered frame, in-process.  ``data`` is raw RGBA8 bytes
+    (4 bytes/pixel, row-major): ``width * height * 4 == len(data)``.
+
+    The canonical definition.  Every adapter in every animation module
+    produces this shape so the bus and every renderer agree on one
+    format.  Before this lived here, each producer defined its own and
+    identical decoders were duplicated purely to satisfy a second
+    import — the "two copies of one truth" failure CONVENTIONS.md law 1
+    warns about.
+
+    Not a :class:`TopicMessage`: this is the buffer an adapter hands the
+    node.  :class:`AnimationFrame` is its on-bus form.
+    """
+
+    width: int
+    height: int
+    data: bytes  # RGBA8, w*h*4 bytes
+    duration_ms: int = 0  # how long this frame stays visible
+    is_final: bool = False  # last frame of a one-shot clip
+
+
+class AnimationFrame(TopicMessage):
+    """animation node → renderers: one RGBA8 frame.
+
+    Distinct from :class:`MediaFrame` so a renderer can subscribe to the
+    FACE without also receiving arbitrary media playback, and carries
+    what ``MediaFrame`` cannot: ``duration_ms`` (how long this frame
+    should stay visible) and ``is_final`` (the clip just ended).
+
+    Those two fields are why this topic exists.  A decoder genuinely
+    knows them — a GIF's inter-frame delays vary within one file — and
+    without them a subscriber has to guess a frame rate and infer clip
+    ends from a separate topic with no ordering guarantee.  The
+    envelope's inherited ``seq`` lets a consumer detect drops.
+    """
+    topic: Literal["/sense/animation_frame"] = SENSE_ANIMATION_FRAME
+    data: bytes = b""
+    width: int = 0
+    height: int = 0
+    duration_ms: int = 0
+    is_final: bool = False
+
+
+class AnimationStats(TopicMessage):
+    """animation node → operator surfaces: render telemetry.
+
+    Separate from the frame topic on purpose: a host monitoring a face's
+    health (is it keeping up? is it dropping frames?) must not have to
+    subscribe to the full pixel stream to find out.  Published on a low
+    fixed cadence, not per frame.
+
+    ``fps_actual`` vs ``fps_target`` is the number that matters on
+    constrained hardware — an engine can render far faster than a wire
+    can carry, and the gap is invisible without this.
+    """
+    topic: Literal["/sense/animation_stats"] = SENSE_ANIMATION_STATS
+    adapter: str = ""          # adapter currently bound ("gif", "math", ...)
+    asset_path: str = ""       # what is playing, "" when idle
+    width: int = 0
+    height: int = 0
+    fps_actual: float = 0.0    # measured over the last window
+    fps_target: float = 0.0    # what the clip's pacing asks for
+    frames_emitted: int = 0    # cumulative since node start
+    frames_dropped: int = 0    # commands discarded by a full queue
+    decode_ms: float = 0.0     # mean time in the adapter per frame
+    queue_depth: int = 0       # pending commands
+
+
 class TimelineCommand(TopicMessage):
     """Brain → animation_node + tts_node + motor_node: play a
     multi-track timeline (greeting, performance, scripted sequence).
@@ -560,6 +640,8 @@ TOPIC_TO_CLASS: dict[str, type[TopicMessage]] = {
     ACT_MEDIA: MediaCommand,
     SENSE_MEDIA_FRAME: MediaFrame,
     SENSE_MEDIA_STATE: MediaState,
+    SENSE_ANIMATION_FRAME: AnimationFrame,
+    SENSE_ANIMATION_STATS: AnimationStats,
 }
 
 ALL_TOPICS: tuple[str, ...] = tuple(TOPIC_TO_CLASS.keys())

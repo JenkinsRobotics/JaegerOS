@@ -50,7 +50,7 @@ import sys
 
 import msgspec
 
-from jaeger_os.contract.modules import ModuleSpec
+from jaeger_os.contract.modules import MODULE_KINDS, ModuleSpec
 
 # The directories module.yaml files live under (or, for AGENT_DIR, IS
 # one). Derived the same way (relative to this file, not cwd) so
@@ -124,6 +124,13 @@ def load_module(dir: pathlib.Path) -> ModuleSpec:
         raise ValueError(f"{p}: {exc}") from None
     if not spec.slot.strip():
         raise ValueError(f"{p}: slot must be non-empty")
+    if spec.kind and spec.kind not in MODULE_KINDS:
+        # Named here rather than left to msgspec so the error points at
+        # the file the operator has to fix.
+        raise ValueError(
+            f"{p}: kind {spec.kind!r} is not one of "
+            f"{sorted(MODULE_KINDS)}"
+        )
     _check_factory(spec.factory, path=p)
     return spec
 
