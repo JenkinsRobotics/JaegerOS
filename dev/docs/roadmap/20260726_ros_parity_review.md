@@ -209,6 +209,30 @@ into the convention as modules get rate-sensitive, not before.
 
 ---
 
+## Prior art — Mochi 3.0 already solved three of these
+
+Reviewed 2026-07-26 (`Mochi/archive/mochi-3.0/`, and
+`Mochi/dev/docs/20260726_mochi_3.0_review.md`). A standalone node-based
+animation middleware whose entire core is **997 lines**. It is not a
+better framework than JaegerOS — no slots, a hardcoded plugin registry,
+schemaless byte-prefixed topics — but it shipped three things this
+review lists as gaps, and shipped them cheaply:
+
+- **Node META announcement** (gap 1b, ranked #2 here). Every node
+  publishes `{"schema": "mochi.node.meta.v1", "node_id", "required_topics",
+  "optional_topics", "addresses"}` at startup. That IS the bus catalog.
+  It cost ~10 lines because every node already knows its own topics.
+- **Telemetry in the node BASE** (gap 2c). `fps_target`, `memory_mb`,
+  `tx_rate_mbps`, `sequence` — every node, automatically. JaegerAnimation
+  hand-built `/sense/animation_stats` for one module; the base class is
+  the right home, and it generalizes to every rate-producing node.
+- **Schema-versioned health/meta payloads** (gap 2a's neighbour), so a
+  consumer can refuse a payload it does not understand.
+
+The lesson is that 1b and 2c are cheaper than their rank suggests: the
+information already exists inside each node, and only needs a declared
+shape to leave on.
+
 ## Ranked improvements
 
 | Rank | Change | Category | Why |
