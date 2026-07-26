@@ -70,15 +70,98 @@ def test_no_subscriber_doesnt_block_publisher(bus):
     # Nothing to assert — the test passes if publish returned.
 
 
-def test_publish_overflow_raises_immediately():
-    """A full delivery queue must not block the publisher."""
-    bus = InProcBus(maxsize=1)
+def test_overflow_drops_the_oldest_and_never_blocks_the_publisher():
+    """A subscriber that cannot keep up loses its OLDEST messages and
+    nothing else changes.
+
+    This replaces the old contract, where a full shared queue raised
+    InProcBusOverflowError at the publisher. Raising (or blocking) makes
+    one slow subscriber everyone else's problem, which is exactly the
+    coupling per-subscriber queues exist to remove. For a frame or a
+    telemetry tick the newest value is the useful one, so the oldest is
+    what goes.
+    """
+    seen = []
+    gate = threading.Event()
+
+    def wedged(msg):
+        gate.wait(timeout=5.0)      # hold the worker
+        seen.append(msg)
+
+    bus = InProcBus(maxsize=2)
     try:
-        bus._q.put_nowait(topics.Transcript(text="fills queue"))
+        bus.subscribe(topics.SENSE_TRANSCRIPT, wedged)
+        time.sleep(0.1)
         started = time.perf_counter()
-        with pytest.raises(InProcBusOverflowError):
-            bus.publish(topics.Transcript(text="overflow"))
-        assert time.perf_counter() - started < 0.05
+        for i in range(50):
+            bus.publish(topics.Transcript(text=f"m{i}"))
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.5, f"publishing blocked for {elapsed:.2f}s"
+        stats = bus.stats()[topics.SENSE_TRANSCRIPT]
+        assert stats["dropped"] > 0, "overflow was not counted"
+    finally:
+        gate.set()
+        bus.close()
+
+
+def test_a_slow_subscriber_does_not_delay_another_topic():
+    """The measurement that motivated per-subscriber queues: a 50 ms
+    handler on one topic used to delay an unrelated message on another
+    by 534 ms."""
+    fast, slow = [], []
+    bus = InProcBus()
+    try:
+        bus.subscribe(topics.SENSE_ANIMATION_STATE,
+                      lambda m: (time.sleep(0.05), slow.append(1)))
+        bus.subscribe(topics.SENSE_SPOKEN,
+                      lambda m: fast.append(time.perf_counter()))
+        time.sleep(0.1)
+        started = time.perf_counter()
+        for _ in range(10):
+            bus.publish(topics.AnimationState(
+                state="playing", progress=0.0, elapsed_ms=0))
+        bus.publish(topics.SpokenAck())
+        deadline = time.perf_counter() + 5.0
+        while not fast and time.perf_counter() < deadline:
+            time.sleep(0.002)
+        assert fast, "the fast subscriber never ran"
+        delay = fast[0] - started
+        assert delay < 0.25, f"unrelated topic delayed {delay*1000:.0f} ms"
+    finally:
+        bus.close()
+
+
+def test_a_slow_subscriber_still_gets_all_its_own_messages():
+    """Isolation must not mean starvation: it only slows ITSELF."""
+    got = []
+    bus = InProcBus()
+    try:
+        bus.subscribe(topics.SENSE_TRANSCRIPT,
+                      lambda m: (time.sleep(0.01), got.append(m)))
+        time.sleep(0.1)
+        for i in range(10):
+            bus.publish(topics.Transcript(text=f"m{i}"))
+        deadline = time.perf_counter() + 5.0
+        while len(got) < 10 and time.perf_counter() < deadline:
+            time.sleep(0.01)
+        assert len(got) == 10
+    finally:
+        bus.close()
+
+
+def test_ordering_is_preserved_per_subscriber():
+    """Global ordering is given up; per-subscriber ordering is not."""
+    got = []
+    bus = InProcBus()
+    try:
+        bus.subscribe(topics.SENSE_TRANSCRIPT, lambda m: got.append(m.text))
+        time.sleep(0.1)
+        for i in range(20):
+            bus.publish(topics.Transcript(text=str(i)))
+        deadline = time.perf_counter() + 5.0
+        while len(got) < 20 and time.perf_counter() < deadline:
+            time.sleep(0.01)
+        assert got == [str(i) for i in range(20)]
     finally:
         bus.close()
 
@@ -268,10 +351,26 @@ def test_publish_after_close_is_silent_noop():
     bus.publish(topics.Transcript(text="post-close"))  # no raise
 
 
-def test_close_stops_delivery_thread():
-    """After close(), the background delivery thread should exit."""
+def test_close_stops_every_subscriber_worker():
+    """There is no single delivery thread any more — each subscriber
+    has its own, and close() must stop all of them."""
     bus = InProcBus()
-    thread = bus._delivery_thread
+    bus.subscribe(topics.SENSE_TRANSCRIPT, lambda m: None)
+    bus.subscribe(topics.SENSE_SPOKEN, lambda m: None)
+    threads = [s._thread for subs in bus._subscribers.values() for s in subs]
+    assert len(threads) == 2
     bus.close()
-    # The join with timeout=2.0 inside close() should have done the work.
-    assert not thread.is_alive(), "delivery thread still alive after close"
+    for thread in threads:
+        assert not thread.is_alive(), "a subscriber worker outlived close()"
+
+
+def test_unsubscribe_stops_that_subscribers_worker():
+    bus = InProcBus()
+    cb = lambda m: None          # noqa: E731
+    try:
+        bus.subscribe(topics.SENSE_TRANSCRIPT, cb)
+        thread = bus._subscribers[topics.SENSE_TRANSCRIPT][0]._thread
+        bus.unsubscribe(topics.SENSE_TRANSCRIPT, cb)
+        assert not thread.is_alive(), "worker outlived its subscription"
+    finally:
+        bus.close()
