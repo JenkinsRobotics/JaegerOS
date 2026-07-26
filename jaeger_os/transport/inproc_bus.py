@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 
+from jaeger_os.contract.qos import RELIABLE, qos_for
 from jaeger_os.transport import topics
 from jaeger_os.transport.bus import Bus, SubscriberFn
 
@@ -66,11 +67,13 @@ class InProcBus(Bus):
       coarse-grained lock — setup/teardown, not hot path.
     """
 
-    def __init__(self, maxsize: int = 2048) -> None:
-        # Per-subscriber depth. Named maxsize for continuity with the
-        # single-queue version, but it now bounds ONE subscriber's
-        # backlog rather than the whole bus.
-        self._depth = max(1, int(maxsize))
+    def __init__(self, maxsize: int | None = None) -> None:
+        # Per-subscriber depth OVERRIDE. None (the default) means each
+        # subscription is sized by its topic's declared QoS, which is
+        # where the policy belongs — a video frame and an e-stop should
+        # not share a depth. Passing a number forces every subscription
+        # to it, which tests use to provoke overflow deterministically.
+        self._depth_override = max(1, int(maxsize)) if maxsize else None
         self._subs_lock = threading.Lock()
         self._subscribers: dict[str, list["_Subscription"]] = {}
         self._closed = False
@@ -92,7 +95,9 @@ class InProcBus(Bus):
             sub.offer(msg)
 
     def subscribe(self, topic: str, callback: SubscriberFn) -> None:
-        sub = _Subscription(topic, callback, self._depth)
+        policy = qos_for(topic)
+        depth = self._depth_override or policy.depth
+        sub = _Subscription(topic, callback, depth, policy.reliability)
         with self._subs_lock:
             self._subscribers.setdefault(topic, []).append(sub)
         sub.start()
@@ -108,7 +113,7 @@ class InProcBus(Bus):
             subs.remove(match)
         match.stop()
 
-    def stats(self) -> dict[str, dict[str, int]]:
+    def stats(self) -> dict[str, dict]:
         """Per-topic delivery counters.
 
         ``dropped`` rising is the signal that a subscriber cannot keep
@@ -123,6 +128,8 @@ class InProcBus(Bus):
                 "delivered": sum(s.delivered for s in subs),
                 "dropped": sum(s.dropped for s in subs),
                 "queued": sum(s.queue_depth for s in subs),
+                "depth": max((s._q.maxsize for s in subs), default=0),
+                "reliability": subs[0].reliability if subs else "",
             }
         return out
 
@@ -183,12 +190,13 @@ class _Subscription:
     """
 
     __slots__ = ("topic", "callback", "_q", "_thread", "_stop",
-                 "delivered", "dropped")
+                 "delivered", "dropped", "reliability")
 
     def __init__(self, topic: str, callback: SubscriberFn,
-                 depth: int) -> None:
+                 depth: int, reliability: str = "best_effort") -> None:
         self.topic = topic
         self.callback = callback
+        self.reliability = reliability
         self._q: "queue.Queue[topics.TopicMessage]" = queue.Queue(
             maxsize=depth)
         self._stop = threading.Event()
@@ -224,6 +232,18 @@ class _Subscription:
             return
         except queue.Full:
             pass
+        if self.reliability == RELIABLE:
+            # A dropped e-stop is a safety event, not a dropped update.
+            # We still cannot block the publisher without recreating the
+            # coupling per-subscriber queues exist to remove — so the
+            # message is lost either way. What changes is that it is
+            # IMPOSSIBLE TO MISS rather than a silent counter.
+            self.dropped += 1
+            print(f"[bus] RELIABLE topic {self.topic} overflowed a "
+                  f"subscriber queue (depth {self._q.maxsize}); a message "
+                  f"was LOST. The subscriber is not keeping up.",
+                  file=sys.stderr, flush=True)
+            return
         try:
             self._q.get_nowait()       # evict oldest
             self._q.put_nowait(msg)
