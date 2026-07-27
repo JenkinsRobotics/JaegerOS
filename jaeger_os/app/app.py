@@ -138,6 +138,12 @@ class JaegerApp:
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        # First, so nothing new connects to a bus that is going away.
+        try:
+            from jaeger_os.transport import rendezvous
+            rendezvous.withdraw(self.spec.name)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.surfaces.close_all()
         except Exception:  # noqa: BLE001
@@ -233,6 +239,12 @@ class JaegerApp:
             self._broker.start()
             self.bus = make_bus_for_node(
                 xsub_endpoint=xsub, xpub_endpoint=xpub)
+            # Advertise where the bus is, on THIS machine only. A
+            # subprocess node learns the endpoints from its parent via
+            # env vars; anything we did not spawn — a monitor, a
+            # recorder, a second terminal — had no way to find them.
+            from jaeger_os.transport import rendezvous
+            rendezvous.publish(self.spec.name, xsub=xsub, xpub=xpub)
         else:
             raise ValueError(
                 f"bus backend {backend!r} not implemented in format 0.1 "
