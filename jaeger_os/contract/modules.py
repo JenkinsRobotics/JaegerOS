@@ -10,6 +10,8 @@ in ``core/`` and imports this type.
 
 from __future__ import annotations
 
+from typing import Any
+
 import msgspec
 
 
@@ -47,6 +49,14 @@ class ModuleSpec(msgspec.Struct, forbid_unknown_fields=True):
     # comment. Declaring it is step one; enforcement is a later,
     # separate decision.
     kind: str = ""
+
+    # ── set by discovery, not by module.yaml ──────────────────────
+    # Where this module was found, and whether it came from the
+    # project's own modules/ directory rather than an installed
+    # package. An operator asking "which copy am I actually running?"
+    # should not have to reason about sys.path to find out.
+    source_dir: Any = None
+    local: bool = False
 
 
 #: The legal values for ``ModuleSpec.kind``. Validated at load time

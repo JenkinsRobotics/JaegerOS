@@ -289,7 +289,7 @@ class JaegerApp:
         modules_by_slot = None
         if any(n.slot and not n.factory for n in self.spec.nodes):
             from jaeger_os.core.modules import discover_modules
-            modules_by_slot = discover_modules()
+            modules_by_slot = discover_modules(project_dir=self.root)
         for node_spec in self.spec.nodes:
             self.supervisor.add(
                 self._make_handle(node_spec, modules_by_slot))
@@ -338,7 +338,7 @@ class JaegerApp:
         choice — real multi-engine selection is a later config concern."""
         if modules_by_slot is None:
             from jaeger_os.core.modules import discover_modules
-            modules_by_slot = discover_modules()
+            modules_by_slot = discover_modules(project_dir=self.root)
         candidates = modules_by_slot.get(node_spec.slot, [])
         if not candidates:
             raise ValueError(

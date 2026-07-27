@@ -72,6 +72,24 @@ AGENT_DIR = pathlib.Path(__file__).resolve().parents[1] / "agent"
 
 _MODULE_ROOTS_GROUP = "jaeger_os.module_roots"
 
+#: A project's own module directory. Anything here SHADOWS an
+#: installed module claiming the same slot — ROS's workspace overlay,
+#: where ``~/ws/src`` wins over ``/opt/ros``.
+#:
+#: The point is that nothing you are actively working on is hidden.
+#: Install the common case and never look at it; the day you need to
+#: change one, copy it in here and it takes over. No repo surgery, no
+#: reinstall, and deleting the folder puts the installed one back.
+PROJECT_MODULES_DIRNAME = "modules"
+
+
+def project_module_root(project_dir) -> pathlib.Path | None:
+    """``<project>/modules`` if it exists, else ``None``."""
+    if project_dir is None:
+        return None
+    root = pathlib.Path(project_dir) / PROJECT_MODULES_DIRNAME
+    return root if root.is_dir() else None
+
 
 def _external_module_roots() -> tuple[pathlib.Path, ...]:
     """Roots contributed by OTHER installed packages via the
@@ -168,6 +186,8 @@ def module_platform_ok(spec: ModuleSpec) -> bool:
 
 def discover_modules(
     roots: pathlib.Path | tuple[pathlib.Path, ...] | None = None,
+    *,
+    project_dir=None,
 ) -> dict[str, list[ModuleSpec]]:
     """Scan one or more roots for ``module.yaml`` and return every
     module found across ALL roots, keyed by slot. Default roots:
@@ -197,27 +217,71 @@ def discover_modules(
     multiple modules across roots (e.g. ``messaging`` — discord,
     telegram, imessage all live under ``plugins/`` and share the
     slot); callers doing ANY-OF readiness must consult every entry."""
+    local_root = project_module_root(project_dir)
     if roots is None:
         roots = (NODES_DIR, PLUGINS_DIR, AGENT_DIR) + _external_module_roots()
+        # LAST, so the overlay pass below sees it as the local one.
+        if local_root is not None:
+            roots = roots + (local_root,)
     elif isinstance(roots, (str, pathlib.Path)):
         roots = (pathlib.Path(roots),)
+
     by_slot: dict[str, list[ModuleSpec]] = {}
     for root in roots:
         root = pathlib.Path(root)
         if not root.is_dir():
             continue
-        if (root / "module.yaml").is_file():
-            spec = load_module(root)
+        found = [root] if (root / "module.yaml").is_file() else [
+            c for c in sorted(root.iterdir())
+            if c.is_dir() and (c / "module.yaml").is_file()
+        ]
+        for directory in found:
+            spec = load_module(directory)
+            spec.source_dir = directory
+            spec.local = local_root is not None and _is_within(directory, local_root)
             by_slot.setdefault(spec.slot, []).append(spec)
+
+    return _apply_overlay(by_slot) if local_root is not None else by_slot
+
+
+def _is_within(path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _apply_overlay(
+    by_slot: dict[str, list[ModuleSpec]],
+) -> dict[str, list[ModuleSpec]]:
+    """Drop installed modules from any slot a LOCAL module claims.
+
+    Shadowing is per-SLOT, not per-module-name, because the slot is
+    what the app binds. Two animation engines both answering
+    ``slot = "animation"`` is ambiguity the app cannot resolve at
+    runtime, and silently picking one is how you end up debugging the
+    wrong copy of a file.
+
+    Always logged. An override that takes effect without saying so is
+    the hidden behaviour this feature exists to remove.
+    """
+    out: dict[str, list[ModuleSpec]] = {}
+    for slot, specs in by_slot.items():
+        local = [s for s in specs if getattr(s, "local", False)]
+        if not local:
+            out[slot] = specs
             continue
-        for child in sorted(root.iterdir()):
-            if not child.is_dir():
-                continue
-            if not (child / "module.yaml").is_file():
-                continue
-            spec = load_module(child)
-            by_slot.setdefault(spec.slot, []).append(spec)
-    return by_slot
+        shadowed = [s for s in specs if not getattr(s, "local", False)]
+        for s in shadowed:
+            _log.info(
+                "slot %r: using LOCAL %s (shadows installed %s)",
+                slot, local[0].source_dir, s.module,
+            )
+        if not shadowed:
+            _log.info("slot %r: using LOCAL %s", slot, local[0].source_dir)
+        out[slot] = local
+    return out
 
 
 def resolve_mind_module(suffix: str = ""):

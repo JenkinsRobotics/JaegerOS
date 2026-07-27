@@ -565,7 +565,7 @@ def test_slot_bound_node_resolves_factory_and_boots(tmp_path, monkeypatch):
         factory=f"{__name__}:make_ticker",
     )
     monkeypatch.setattr(
-        modules_mod, "discover_modules", lambda root=None: {
+        modules_mod, "discover_modules", lambda root=None, **kw: {
             "widgets": [fake_spec]})
 
     app = JaegerApp(_write_slot_app(tmp_path)).boot()
@@ -590,7 +590,7 @@ def test_slot_bound_node_picks_deterministically_when_multiple_modules(
     alpha = modules_mod.ModuleSpec(
         module="alpha_engine", slot="widgets", factory=f"{__name__}:make_ticker")
     monkeypatch.setattr(
-        modules_mod, "discover_modules", lambda root=None: {
+        modules_mod, "discover_modules", lambda root=None, **kw: {
             "widgets": [zeta, alpha]})
 
     app = JaegerApp(_write_slot_app(tmp_path)).boot()
@@ -606,7 +606,7 @@ def test_slot_bound_node_unknown_slot_raises_naming_the_slot(tmp_path, monkeypat
     node must resolve, never silently vanish."""
     from jaeger_os.core import modules as modules_mod
 
-    monkeypatch.setattr(modules_mod, "discover_modules", lambda root=None: {})
+    monkeypatch.setattr(modules_mod, "discover_modules", lambda root=None, **kw: {})
 
     with pytest.raises(ValueError, match="widgets"):
         JaegerApp(_write_slot_app(tmp_path)).boot()
