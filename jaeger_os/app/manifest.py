@@ -39,6 +39,15 @@ class CoreSpec:
     factory: str = ""          # "pkg.mod:fn" returning a Core
     config_key: str = ""
     enabled: bool = True
+    #: A slot-bound node whose module may legitimately be absent.
+    #: Missing = logged and skipped, instead of refusing to boot.
+    #:
+    #: The distinction is capability, not taste: Mochi without its
+    #: animation module has nothing to show and should fail loudly,
+    #: while Mochi without a voice is a character that does not speak
+    #: — which is exactly v5.0. Fail-closed stays the DEFAULT so a
+    #: typo'd slot name is still a boot error.
+    optional: bool = False
     args: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -53,6 +62,15 @@ class NodeSpec:
     restart: str = "on_failure"
     config_key: str = ""
     enabled: bool = True
+    #: A slot-bound node whose module may legitimately be absent.
+    #: Missing = logged and skipped, instead of refusing to boot.
+    #:
+    #: The distinction is capability, not taste: Mochi without its
+    #: animation module has nothing to show and should fail loudly,
+    #: while Mochi without a voice is a character that does not speak
+    #: — which is exactly v5.0. Fail-closed stays the DEFAULT so a
+    #: typo'd slot name is still a boot error.
+    optional: bool = False
     args: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -201,7 +219,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
     for n_raw in raw.get("node") or []:
         _check_keys(n_raw, {
             "id", "tier", "backend", "factory", "slot", "module", "restart",
-            "config_key", "enabled", "args",
+            "config_key", "enabled", "optional", "args",
         }, "[[node]]")
         node = NodeSpec(
             id=str(n_raw.get("id", "")),
@@ -213,6 +231,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
             restart=str(n_raw.get("restart", "on_failure")),
             config_key=str(n_raw.get("config_key", "")),
             enabled=bool(n_raw.get("enabled", True)),
+            optional=bool(n_raw.get("optional", False)),
             args=dict(n_raw.get("args") or {}),
         )
         _refuse(bool(node.id), "[[node]] id is required")

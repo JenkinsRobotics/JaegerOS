@@ -308,6 +308,13 @@ class JaegerApp:
             from jaeger_os.core.modules import discover_modules
             modules_by_slot = discover_modules(project_dir=self.root)
         for node_spec in self.spec.nodes:
+            if node_spec.slot and not node_spec.factory:
+                self._resolve_slot(node_spec, modules_by_slot)
+                if not node_spec.factory:
+                    # An optional slot nothing filled. _resolve_slot
+                    # logged it and disabled the node; building a
+                    # handle from an empty factory ref would raise.
+                    continue
             self.supervisor.add(
                 self._make_handle(node_spec, modules_by_slot))
         self.supervisor.start_all()
@@ -358,6 +365,16 @@ class JaegerApp:
             modules_by_slot = discover_modules(project_dir=self.root)
         candidates = modules_by_slot.get(node_spec.slot, [])
         if not candidates:
+            if node_spec.optional:
+                # Declared, absent, and that is allowed. Logged rather
+                # than silent: an operator who installed a voice and
+                # does not hear one needs to know the app looked and
+                # found nothing.
+                log("app", f"node {node_spec.id!r}: no module provides "
+                           f"slot {node_spec.slot!r} — skipped (optional)",
+                    level="warn", bus=self.bus)
+                node_spec.enabled = False
+                return
             raise ValueError(
                 f"node {node_spec.id!r}: no module provides "
                 f"slot {node_spec.slot!r}"
