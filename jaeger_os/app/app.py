@@ -24,6 +24,7 @@ import signal
 import sys
 from typing import Any
 
+from jaeger_os.app.catalog import BusCatalog
 from jaeger_os.transport import Bus, InProcBus
 
 from .config import load_config, slice_for
@@ -76,6 +77,8 @@ class JaegerApp:
         self.surfaces = SurfaceManager()
         self.core: Core | None = None
         self._broker: Any = None
+        self._control: Any = None
+        self.catalog: Any = None
         self._run_dir = self.root / ".run"
         self._slot_file = self._run_dir / f"{self.spec.name}.pid"
         self._registry_file = self._run_dir / f"{self.spec.name}.children.json"
@@ -100,8 +103,10 @@ class JaegerApp:
             self.config = {}
         self._build_bus()
         self.health = HealthCache(self.bus)
+        self.catalog = BusCatalog(self.bus).attach()
         self._init_core()
         self._start_nodes()
+        self._start_control()
         self._install_signals()
         atexit.register(self.shutdown)
         log(self.spec.name,
@@ -195,7 +200,43 @@ class JaegerApp:
             self._slot_held = False
 
     def _build_bus(self) -> None:
-        self.bus = InProcBus()
+        """Build the bus the manifest asked for.
+
+        ``inproc`` (default) — one process, one queue. Publishing passes
+        REFERENCES, so a 3.6 MB frame costs nothing to hand around. This
+        is the right default and most apps should never change it.
+
+        ``zmq`` — a broker plus a connected bus, so nodes declared
+        ``backend = "subprocess"`` can join from their own interpreter.
+        Isolation costs serialization at the process boundary; it buys a
+        node that cannot take the app down with it.
+
+        Until 0.9 this ignored ``spec.bus.backend`` and always built an
+        InProcBus, which made subprocess nodes unreachable: the manifest
+        validator (correctly) refuses subprocess-on-inproc, and no
+        manifest could produce anything else.
+        """
+        backend = (self.spec.bus.backend or "inproc").lower()
+        if backend == "inproc":
+            self.bus = InProcBus()
+        elif backend == "zmq":
+            from jaeger_os.transport.broker import (
+                DEFAULT_XPUB_ENDPOINT, DEFAULT_XSUB_ENDPOINT, Broker,
+                make_bus_for_node,
+            )
+            xsub = self.spec.bus.xsub or DEFAULT_XSUB_ENDPOINT
+            xpub = self.spec.bus.xpub or DEFAULT_XPUB_ENDPOINT
+            # The broker must be bound BEFORE anything connects — a
+            # connect to an unbound endpoint silently no-ops and the
+            # first publish is dropped.
+            self._broker = Broker(xsub_endpoint=xsub, xpub_endpoint=xpub)
+            self._broker.start()
+            self.bus = make_bus_for_node(
+                xsub_endpoint=xsub, xpub_endpoint=xpub)
+        else:
+            raise ValueError(
+                f"bus backend {backend!r} not implemented in format 0.1 "
+                f"(inproc | zmq)")
         # 0.8 U3: inject this chassis's bus into the brain-side runtime
         # singleton (jaeger_os.nodes.runtime) so ``ensure_tts_node`` /
         # ``ensure_animation_node`` / ``ensure_audio_session_node`` — and
@@ -205,6 +246,27 @@ class JaegerApp:
         # chassis stays importable without pulling in TTS/animation deps.
         from jaeger_os.nodes import runtime as node_runtime
         node_runtime.set_bus(self.bus)
+
+    def _start_control(self) -> None:
+        """Expose this app to outside tooling. Fail-soft: an app that
+        cannot bind its control socket (a stale file, a second instance)
+        must still run — losing introspection is not worth losing the
+        app."""
+        if not getattr(self.spec, "control", True):
+            return
+        try:
+            from jaeger_os.app.control import ControlServer
+            self._control = ControlServer(
+                app_name=self.spec.name, supervisor=self.supervisor,
+                catalog=self.catalog, health=self.health, bus=self.bus,
+            ).start()
+            log(self.spec.name, f"control: {self._control.endpoint}",
+                bus=self.bus)
+        except Exception as exc:  # noqa: BLE001
+            self._control = None
+            log(self.spec.name,
+                f"control plane unavailable: {type(exc).__name__}: {exc}",
+                level="warn", bus=self.bus)
 
     def _init_core(self) -> None:
         """Boot the Tier-1 core (manifest ``[core]``) on the MAIN thread,

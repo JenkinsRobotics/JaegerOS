@@ -682,7 +682,7 @@ def test_node_health_message_shape():
     in ``app/health.py`` (on the different, unpublished ``/sys/node_health``
     topic) is gone — every ``nodes.base.Node`` now heartbeats this type."""
     h = topics.NodeHealth(node="x", state="running", detail="ok")
-    assert h.topic == "/sense/node_health"
+    assert h.topic == "/sys/node/health"
     assert h.node == "x" and h.state == "running" and h.detail == "ok"
 
 
@@ -702,7 +702,7 @@ def test_health_cache_receives_a_real_base_node_heartbeat():
                           timeout_s=3.0)
         latest = cache.latest(node.name)
         assert latest.state == "running"
-        assert latest.topic == "/sense/node_health"
+        assert latest.topic == "/sys/node/health"
         age = cache.age_s(node.name)
         assert age is not None and age >= 0.0
     finally:

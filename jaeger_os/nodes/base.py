@@ -17,7 +17,7 @@ A Node is a long-lived unit of work with a four-phase lifecycle:
             facing health surface.
 
 Liveness heartbeat (0.8 U3): every node publishes ``topics.NodeHealth``
-on ``/sense/node_health`` from inside :meth:`run`'s own loop, throttled
+on ``/sys/node/health`` from inside :meth:`run`'s own loop, throttled
 to at most ~1/s regardless of ``tick_interval_s`` — best-effort, never
 raises, never blocks the tick cadence.  ``app.health.HealthCache``
 subscribes there so the chassis supervisor's ``diagnose()``/``ls()``
@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import abc
 import enum
+import os
 import signal
 import sys
 import threading
@@ -82,7 +83,7 @@ class Node(abc.ABC):
 
         class EchoNode(Node):
             def setup(self):
-                self.bus.subscribe(topics.SENSE_TRANSCRIPT, self._on_transcript)
+                self.bus.subscribe(topics.SENSE_STT_TRANSCRIPT, self._on_transcript)
 
             def _on_transcript(self, msg):
                 self.bus.publish(topics.SpeechCommand(
@@ -106,6 +107,25 @@ class Node(abc.ABC):
         self._stop_event = threading.Event()
         self._error: BaseException | None = None
         self._t_started_ns: int | None = None
+        # OBSERVED I/O, for the bus catalog. A module.yaml declares
+        # intent; these record what the node actually did, and the two
+        # disagreeing is itself worth knowing.
+        self._subscribed: set[str] = set()
+        self._published: set[str] = set()
+        # Telemetry, measured for EVERY node rather than hand-built per
+        # module. "Is it alive" and "is it keeping up" are different
+        # questions and only the second needs numbers.
+        self._msgs_out = 0
+        self._tick_count = 0
+        self._tick_errors = 0
+        self._window_ticks = 0
+        self._window_msgs = 0
+        self._window_started = time.monotonic()
+        self._tick_rate_hz = 0.0
+        self._tx_rate_hz = 0.0
+        # Tick errors already reported, so WARN reflects NEW failures
+        # rather than latching forever on one bad tick at boot.
+        self._reported_tick_errors = 0
         # Signal handlers are off by default in tests + when the
         # node runs on a non-main thread (signal raises ValueError
         # in either case).  ``./launch`` flips this on for the main
@@ -121,6 +141,33 @@ class Node(abc.ABC):
                 # thread of the main interpreter.  Tests typically
                 # run nodes on background threads; that's OK.
                 pass
+
+    # ── bus, with observation ────────────────────────────────────
+
+    def subscribe(self, topic: str, callback) -> None:
+        """Subscribe and record it. Subclasses may call
+        ``self.bus.subscribe`` directly, but going through here is what
+        puts the topic in this node's catalog entry."""
+        self._subscribed.add(topic)
+        self.bus.subscribe(topic, callback)
+
+    def unsubscribe(self, topic: str, callback) -> None:
+        self._subscribed.discard(topic)
+        try:
+            self.bus.unsubscribe(topic, callback)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def publish(self, msg) -> None:
+        """Publish and record the topic.
+
+        One set-add on the hot path — negligible beside the msgspec
+        encode a cross-process publish already pays, and it is what
+        makes ``publishes`` real rather than declared."""
+        self._published.add(getattr(msg, "topic", ""))
+        self._msgs_out += 1
+        self._window_msgs += 1
+        self.bus.publish(msg)
 
     # ── identity ─────────────────────────────────────────────────
 
@@ -185,10 +232,22 @@ class Node(abc.ABC):
             self.setup()
             self._state = NodeState.RUNNING
             self._log(f"running")
+            # Answer catalog requests so a surface attached after boot
+            # still sees this node. Subscribed here rather than in
+            # setup() so it works for every node without subclass
+            # cooperation.
+            try:
+                self.subscribe(topics.SYS_NODE_META, self._on_meta_request)
+            except Exception:  # noqa: BLE001
+                pass
+            self.announce()
             while not self._stop_event.is_set():
                 try:
                     self.tick()
+                    self._tick_count += 1
+                    self._window_ticks += 1
                 except Exception as exc:  # noqa: BLE001
+                    self._tick_errors += 1
                     # Tick-level errors are recorded but don't stop
                     # the node by default — many nodes have transient
                     # I/O failures (mic underrun, network blip).
@@ -248,26 +307,116 @@ class Node(abc.ABC):
 
     # ── liveness heartbeat ────────────────────────────────────────
 
+    def _on_meta_request(self, msg) -> None:
+        """Re-announce when something asks. The request rides the same
+        topic with an empty node name — ignore our own announcements and
+        everyone else's, or nodes would answer each other forever."""
+        if getattr(msg, "node", "") or getattr(msg, "state", "") != "request":
+            return
+        self.announce()
+
+    def announce(self) -> None:
+        """Publish this node's catalog entry on ``/sys/node/meta``.
+
+        Called automatically on reaching RUNNING. Call it again after
+        subscribing late, or in response to a catalog request, so a
+        surface that attached after boot can still see the node.
+
+        Best-effort like the heartbeat: introspection must never be able
+        to take down the thing it describes.
+        """
+        try:
+            self.bus.publish(topics.NodeMeta(
+                node=self.name,
+                node_class=type(self).__name__,
+                state=self._state.value,
+                # Exclude the meta topic itself: every node subscribes
+                # to it for re-announce requests, so reporting it tells
+                # a reader nothing and buries the node's real inputs.
+                subscribes=sorted(
+                    s for s in self._subscribed if s != topics.SYS_NODE_META),
+                publishes=sorted(t for t in self._published if t),
+                pid=os.getpid(),
+                started_at_ns=self._t_started_ns or 0,
+                node_id=self.name,
+            ))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def health_level(self) -> str:
+        """Severity for this heartbeat. Override for domain rules.
+
+        Default: ERROR if the node recorded a fatal error, WARN if ticks
+        have raised since the last heartbeat, otherwise OK. STALE is
+        never returned here — a node that has stopped heartbeating
+        cannot report that it stopped; only a consumer watching the
+        clock can (see ``HealthCache``).
+        """
+        if self._error is not None:
+            return topics.HEALTH_ERROR
+        if self._tick_errors > self._reported_tick_errors:
+            return topics.HEALTH_WARN
+        return topics.HEALTH_OK
+
+    @staticmethod
+    def _peak_memory_mb() -> float:
+        """Peak RSS, stdlib only.
+
+        ``resource`` rather than psutil so the framework keeps its
+        dependency floor. Note this is PEAK, not current — enough to
+        catch a node that ballooned, not enough to watch it breathe.
+        The unit differs by platform: bytes on macOS, kilobytes on
+        Linux."""
+        try:
+            import resource
+            raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        except Exception:  # noqa: BLE001
+            return 0.0
+        return raw / (1024 * 1024) if sys.platform == "darwin" else raw / 1024
+
     def _publish_heartbeat(self) -> None:
-        """Publish a ``topics.NodeHealth`` liveness tick — throttled to
-        at most ~1/s by :meth:`run`'s own monotonic check, so a fast
-        ``tick_interval_s`` never floods the bus. Best-effort: a bus
-        hiccup or a bad subscriber must never break the tick cadence or
-        propagate out of the run loop.
+        """Publish a ``topics.NodeHealth`` tick — throttled to ~1/s by
+        :meth:`run`'s monotonic check, so a fast ``tick_interval_s``
+        never floods the bus. Best-effort: a bus hiccup or a bad
+        subscriber must never break the tick cadence or propagate out of
+        the run loop.
+
+        Carries measured telemetry (tick rate, publish rate, cumulative
+        counts, peak memory) for every node. Rates are computed over the
+        window since the last heartbeat, so "measured 9.8 Hz against a
+        10 Hz interval" is answerable without any per-module work.
 
         Generic default — no hardware-link knowledge, so
         ``link_connected``/``last_controller_rx_age_s`` stay at their
         "not applicable" defaults. A hardware node that owns a physical
-        link (see ``hardware/packages/*/boot.py``) may override this to
-        report real link/telemetry detail instead.
+        link may override this to report real link detail instead.
         """
+        now = time.monotonic()
+        window = now - self._window_started
+        if window > 0:
+            self._tick_rate_hz = self._window_ticks / window
+            self._tx_rate_hz = self._window_msgs / window
+        self._window_ticks = 0
+        self._window_msgs = 0
+        self._window_started = now
+        level = self.health_level()
+        self._reported_tick_errors = self._tick_errors
+        started = self._t_started_ns or 0
         try:
             self.bus.publish(topics.NodeHealth(
                 node=self.name,
                 state=self._state.value,
+                level=level,
                 link_connected=False,
                 last_controller_rx_age_s=0.0,
                 detail="",
+                uptime_s=(time.time_ns() - started) / 1e9 if started else 0.0,
+                tick_rate_hz=round(self._tick_rate_hz, 2),
+                tx_rate_hz=round(self._tx_rate_hz, 2),
+                msgs_out=self._msgs_out,
+                tick_errors=self._tick_errors,
+                memory_mb=round(self._peak_memory_mb(), 1),
+                node_id=self.name,
             ))
         except Exception:  # noqa: BLE001 — heartbeat never breaks the node
             pass

@@ -15,7 +15,7 @@ Two operations
   during boot prewarm.
 * :func:`ensure_audio_session_node` starts the one mic/AEC/STT owner
   for monolithic voice mode, so TUI and other consumers read
-  ``/sense/transcript`` instead of opening their own mic.
+  ``/sense/stt/transcript`` instead of opening their own mic.
 
 Track A.7 (the ZMQ broker) will add a multi-process variant: the
 runtime asks the operator's ``--mode`` choice and either returns
@@ -91,7 +91,7 @@ def _default_bus_factory() -> Bus:
     return InProcBus()
 
 
-def _default_synth_factory() -> Synthesizer:
+def _default_synth_factory(bus: Bus | None = None) -> Synthesizer:
     # Late import — speak.py imports from this module, so a module-level
     # import would be circular. 0.9 step 4 split: KokoroTTS/
     # KokoroTTSConfig no longer live at a hardcoded jaeger_os.nodes.
@@ -130,7 +130,12 @@ def _default_synth_factory() -> Synthesizer:
         lang = schemas_mod.load_yaml(layout.config_path, schemas_mod.Config).kokoro_tts.lang
     except Exception:  # noqa: BLE001 — fresh/unconfigured instance, or no Mind installed
         pass
-    return KokoroTTS(voice=_resolve_voice(), lang=lang)
+    # The bus is how synthesised audio reaches the speaker: the engine
+    # publishes /act/speaker/pcm rather than opening an output device,
+    # so the audio_io driver can own it (and feed its own echo
+    # canceller). None keeps the engine on a local device — the shape
+    # dev tools and benches use when there is no bus at all.
+    return KokoroTTS(voice=_resolve_voice(), lang=lang, bus=bus)
 
 
 def _default_tts_node_factory(
@@ -163,50 +168,19 @@ def _default_thread_factory(node: TTSNode) -> threading.Thread:
     )
 
 
-def _resolve_far_end_provider() -> Any:
-    """Return a :class:`~jaeger_os.core.audio.FarEndReference` for AEC,
-    IF a tts-slot module is actually installed — else ``None``.
-
-    This is the seam that replaces the old hard dependency ("building
-    an audio session always requires a TTS node"). AEC decoupling
-    (0.9): an STT engine's construction must never require a TTS
-    engine — STT and TTS are peers filling their own slots. Whether a
-    far-end reference is available is a runtime FACT (is a tts-slot
-    module installed right now?), never a hardcoded import — same
-    ``discover_modules()`` primitive the tts/stt engine-symbol guards
-    at the top of this file already use.
-
-    Only called when the caller actually wants AEC (``config.barge_in``
-    — see :func:`_default_audio_session_factory`), so a barge-in-off
-    session never touches TTS at all, and a body with no TTS-slot
-    module installed never even attempts ``ensure_tts_node()`` (which
-    would otherwise hard-fail — no module means no factory to build
-    one from).
-
-    Ensures the TTS node is actually running (so it starts producing
-    playback audio) and that its synth carries a shared
-    ``ReferenceBuffer``, creating + attaching one if this is the first
-    time AEC has been wired for this synth instance — the synth itself
-    (``KokoroTTS`` today) only ever writes to ``self.reference_buffer``
-    when something has set it; it never assumes one exists.
-    """
-    from jaeger_os.core.modules import discover_modules
-    if not discover_modules().get("tts"):
-        return None
-    ensure_tts_node()
-    synth = get_synth()
-    if synth is None:
-        return None
-    buf = getattr(synth, "reference_buffer", None)
-    if buf is None:
-        from jaeger_os.core.audio import ReferenceBuffer
-        buf = ReferenceBuffer(sample_rate=16000, capacity_seconds=2.0)
-        try:
-            synth.reference_buffer = buf
-        except Exception:  # noqa: BLE001 — synth doesn't accept the attr
-            return None
-    return buf
-
+# _resolve_far_end_provider() lived here until the audio driver existed.
+#
+# Its whole job was negotiating between two modules that each owned half
+# of one device pair: find the tts-slot module, start its node, reach
+# into its synth, attach a shared ReferenceBuffer, and hand that back so
+# the STT engine's mic callback could cancel the TTS's echo. Five layers
+# of plumbing to move one buffer between two modules that should never
+# have needed to know about each other.
+#
+# jaeger_os.nodes.audio_io owns the mic, the speaker and the canceller
+# together, so the reference never leaves the node that has both
+# signals. STT no longer needs TTS to be installed, running, or even to
+# exist — which is what "AEC decoupling" was reaching for.
 
 def _default_audio_session_factory(
     config: AudioSessionConfig,
@@ -222,13 +196,12 @@ def _default_audio_session_factory(
     _pipeline = getattr(main_mod, "_pipeline", {})
     llm_client = _pipeline.get("client")
     llm_lock = _pipeline.get("llm_lock")
-    # AEC decoupling (0.9): only resolve (and possibly start) a TTS
-    # node when this session actually wants barge-in — never as an
-    # unconditional side effect of building an audio session.
-    far_end = _resolve_far_end_provider() if config.barge_in else None
+    # Mic frames arrive on the bus from the audio driver. Building a
+    # voice session no longer resolves, starts, or even checks for a
+    # TTS module: echo cancellation happens upstream of both of them.
     return AudioSession.build(
         config,
-        far_end=far_end,
+        bus=get_bus(),
         llm_client=llm_client,
         llm_lock=llm_lock,
     )
@@ -260,7 +233,7 @@ def _default_audio_thread_factory(node: AudioSessionNode) -> threading.Thread:
 
 
 _bus_factory: Callable[[], Bus] = _default_bus_factory
-_synth_factory: Callable[[], Synthesizer] = _default_synth_factory
+_synth_factory: Callable[..., Synthesizer] = _default_synth_factory
 _tts_node_factory: Callable[..., TTSNode] = _default_tts_node_factory
 _thread_factory: Callable[[TTSNode], threading.Thread] = _default_thread_factory
 _audio_session_factory: Callable[[AudioSessionConfig], AudioSession] = (
@@ -388,7 +361,7 @@ def _build_tts_node(bus: Bus, config: dict[str, Any]) -> TTSNode:
     the SAME objects the supervisor is running.
     """
     global _synth, _tts_node
-    synth = _synth_factory()
+    synth = _synth_factory(bus)
     node = _tts_node_factory(bus=bus, synthesizer=synth)
     if bool(config.get("warm", False)):
         try:
@@ -442,7 +415,7 @@ def ensure_tts_node(*, warm: bool = False) -> TTSNode:
     synth_to_warm: Any = None
     with _lock:
         if _tts_node is None:
-            _synth = _synth_factory()
+            _synth = _synth_factory(bus)
             _tts_node = _tts_node_factory(bus=bus, synthesizer=_synth)
             _tts_thread = _thread_factory(_tts_node)
             _tts_thread.start()
@@ -528,13 +501,10 @@ def _build_audio_session_node(
     only manifest-config field it reads; audio_session's manifest node
     config carries no comparable per-boot flag today).
 
-    AEC decoupling (0.9): does NOT call :func:`ensure_tts_node`
-    unconditionally anymore — an STT-slot module's construction must
-    never require a TTS-slot module to be installed. See
-    :func:`_default_audio_session_factory` /
-    :func:`_resolve_far_end_provider`: TTS only gets ensured when the
-    real config asks for barge-in AND a tts-slot module is actually
-    installed.
+    Never touches TTS at all: mic frames come from the audio driver,
+    and echo cancellation happens there, so an STT-slot module's
+    construction has no reason to know whether a TTS-slot module
+    exists.
     """
     global _audio_session, _audio_session_node
     session = _audio_session_factory(_load_audio_session_config())
@@ -545,21 +515,55 @@ def _build_audio_session_node(
     return node
 
 
+_audio_io_node: Any = None
+_audio_io_thread: Any = None
+
+
+def ensure_audio_io_node(*, config: dict[str, Any] | None = None) -> Any:
+    """Make sure the audio driver is running.
+
+    Nothing else opens an audio device, so nothing else HEARS or SPEAKS
+    without this. An STT engine with no driver subscribes successfully
+    and receives silence forever; a TTS engine publishes into a topic
+    nobody consumes. Both warn (see whisper's `_MicStream` liveness
+    check and kokoro's `BusPlayer.wait_until_drained`), but the fix is
+    here: start the driver.
+
+    Idempotent, and started lazily by whoever needs audio first, the
+    same shape as :func:`ensure_tts_node`.
+    """
+    global _audio_io_node, _audio_io_thread
+    with _lock:
+        if _audio_io_node is not None:
+            return _audio_io_node
+    from jaeger_os.nodes.audio_io import make_audio_io_node
+    node = make_audio_io_node(get_bus(), config or {})
+    thread = _thread_factory(node)
+    thread.start()
+    _wait_for_node_running(node, timeout_s=2.0)
+    with _lock:
+        _audio_io_node = node
+        _audio_io_thread = thread
+    return node
+
+
 def ensure_audio_session_node(
     *,
     config: AudioSessionConfig,
 ) -> AudioSessionNode:
-    """Make sure exactly one audio session node owns the mic.
+    """Make sure exactly one audio session node is listening.
 
-    AEC decoupling (0.9): does NOT call :func:`ensure_tts_node`
-    unconditionally — building/starting the mic session must never
-    require a TTS-slot module to be installed. If ``config.barge_in``
-    is set AND a tts-slot module is actually installed,
-    :func:`_default_audio_session_factory` resolves (and, as a side
-    effect, starts) TTS to share its ``reference_buffer`` as the AEC
-    far-end reference; otherwise this session simply runs without one
-    (falls back to mic-pause during playback, same as always).
+    Starts the audio driver first: this session consumes
+    ``/sense/mic/pcm``, and without a producer it would subscribe
+    successfully and then hear nothing, forever, reporting healthy the
+    whole time.
+
+    It does NOT ensure TTS. Echo cancellation happens in the driver, so
+    listening no longer requires a TTS-slot module to be installed —
+    which is what the 0.9 AEC-decoupling work was reaching for and only
+    half achieved while the two engines each owned half a device pair.
     """
+    ensure_audio_io_node()
     global _audio_session_node, _audio_session_thread, _audio_session
     sup = _supervisor
     if sup is not None and sup.has("audio_session") and sup.enabled("audio_session"):

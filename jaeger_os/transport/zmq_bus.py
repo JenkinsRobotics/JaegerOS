@@ -91,7 +91,14 @@ class ZMQBus(Bus):
         recv_timeout_ms: int = 200,
     ) -> None:
         self._endpoint = endpoint
-        self._ctx_owned = ctx is None
+        # NEVER claim ownership of the shared context. The fallback is
+        # zmq.Context.instance() — the PROCESS-WIDE singleton — and
+        # term() blocks until every socket in a context is closed. A bus
+        # terminating "its" context while a broker still holds XSUB/XPUB
+        # in the same one deadlocks, which is exactly what happened the
+        # first time a zmq-backed app tried to shut down. pyzmq cleans
+        # the singleton up at exit; nothing here should.
+        self._ctx_owned = False
         self._ctx = ctx or zmq.Context.instance()
         self._hwm = hwm
         self._recv_timeout_ms = recv_timeout_ms
