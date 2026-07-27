@@ -1,0 +1,341 @@
+"""The audio driver — one owner for the mic and the speaker.
+
+The property that motivated it: MORE THAN ONE consumer can have the
+microphone. Before this, whisper_stt held the input stream inside its
+own engine, so a wake-word detector or a level meter had nothing to
+subscribe to and no way to get the device.
+
+Runs headless. The audio hardware is replaced by a fake stream whose
+callback we drive by hand, so these tests assert the node's wiring —
+not PortAudio's.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from jaeger_os.nodes.audio_io import AudioIONode
+from jaeger_os.transport import InProcBus, topics
+
+
+class _FakeStream:
+    """Stands in for an InputStream/OutputStream. The node starts it;
+    the test calls its callback whenever it wants a frame."""
+
+    def __init__(self, **kw):
+        self.callback = kw.get("callback")
+        self.started = False
+        self.closed = False
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.started = False
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def bus():
+    b = InProcBus()
+    yield b
+    b.close()
+
+
+def _node(bus, **kw):
+    """A node with both devices faked out."""
+    node = AudioIONode(bus=bus, audio_backend="fake", **kw)
+    node._in_stream = _FakeStream(callback=node._on_captured)
+    node._out_stream = _FakeStream(callback=node._fill_playback)
+    node._open_input = lambda: node._in_stream.start()
+    node._open_output = lambda: node._out_stream.start()
+    return node
+
+
+def _run(node):
+    t = threading.Thread(target=node.run, daemon=True)
+    t.start()
+    time.sleep(0.25)
+    return t
+
+
+def _capture(node, value=0.5):
+    """Push one frame in through the fake mic."""
+    frame = np.full((node._frame_samples, 1), value, dtype=np.float32)
+    node._on_captured(frame, node._frame_samples, None, None)
+
+
+def _wait(predicate, timeout=3.0):
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+# ── the reason this node exists ──────────────────────────────────
+
+def test_two_consumers_share_one_microphone(bus):
+    """THE point. A wake-word detector and an STT engine both get every
+    frame, from one device, neither aware of the other. Under the old
+    shape the second one simply could not have the mic."""
+    stt, wake_word = [], []
+    bus.subscribe(topics.SENSE_MIC_PCM, stt.append)
+    bus.subscribe(topics.SENSE_MIC_PCM, wake_word.append)
+
+    node = _node(bus, playback=False)
+    t = _run(node)
+    try:
+        for _ in range(3):
+            _capture(node)
+        assert _wait(lambda: len(stt) >= 3 and len(wake_word) >= 3)
+        assert len(stt) == len(wake_word) == 3
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_a_captured_frame_survives_the_round_trip(bus):
+    """float32 mono in, float32 mono out, sample-for-sample."""
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    node = _node(bus, playback=False)
+    t = _run(node)
+    try:
+        _capture(node, value=0.25)
+        assert _wait(lambda: got)
+        msg = got[0]
+        samples = np.frombuffer(msg.samples, dtype=np.float32)
+        assert samples.size == node._frame_samples
+        assert np.allclose(samples, 0.25)
+        assert msg.sample_rate == node._sample_rate
+        assert msg.channels == 1
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_frames_are_sequenced_so_a_consumer_can_detect_drops(bus):
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    node = _node(bus, playback=False)
+    t = _run(node)
+    try:
+        for _ in range(5):
+            _capture(node)
+        assert _wait(lambda: len(got) >= 5)
+        assert [m.seq for m in got[:5]] == [1, 2, 3, 4, 5]
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+# ── playback ─────────────────────────────────────────────────────
+
+def test_speaker_frames_reach_the_output_stream(bus):
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        tone = np.full(240, 0.4, dtype=np.float32)
+        bus.publish(topics.AudioOutFrame(
+            samples=tone.tobytes(), sample_rate=node._sample_rate, channels=1))
+        assert _wait(lambda: node._out_pending)
+
+        out = np.zeros((240, 1), dtype=np.float32)
+        node._fill_playback(out, 240, None, None)
+        assert np.allclose(out[:, 0], 0.4)
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_playback_underrun_is_silence_not_a_crash(bus):
+    """Nothing queued must produce zeros. An exception in this callback
+    is a dropout you can hear, and on some backends a dead stream."""
+    node = _node(bus, capture=False)
+    out = np.full((240, 1), 9.0, dtype=np.float32)
+    node._fill_playback(out, 240, None, None)
+    assert np.allclose(out[:, 0], 0.0)
+
+
+def test_a_partial_buffer_is_zero_padded_and_counted(bus):
+    node = _node(bus, capture=False)
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=np.full(100, 0.3, dtype=np.float32).tobytes()))
+    out = np.zeros((240, 1), dtype=np.float32)
+    node._fill_playback(out, 240, None, None)
+    assert np.allclose(out[:100, 0], 0.3)
+    assert np.allclose(out[100:, 0], 0.0)
+    assert node._underruns == 1
+
+
+def test_playback_spanning_several_frames_is_not_lost(bus):
+    """A TTS chunk is far longer than one playback block."""
+    node = _node(bus, capture=False)
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=np.arange(1000, dtype=np.float32).tobytes()))
+    seen = []
+    for _ in range(3):
+        out = np.zeros((240, 1), dtype=np.float32)
+        node._fill_playback(out, 240, None, None)
+        seen.append(out[:, 0].copy())
+    played = np.concatenate(seen)
+    assert np.allclose(played[:720], np.arange(720, dtype=np.float32))
+
+
+# ── the AEC seam ─────────────────────────────────────────────────
+
+class _SubtractingAEC:
+    """Not a real canceller — just proves near and far arrive aligned
+    and in the right order."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def process(self, near, far):
+        self.calls += 1
+        return near - far
+
+
+def test_playback_feeds_the_echo_reference(bus):
+    """Why one node owns both directions: the canceller needs the mic
+    frame and what is playing TOGETHER, per frame. Split across two
+    drivers, this reference crosses a boundary 100 times a second."""
+    aec = _SubtractingAEC()
+    node = _node(bus, aec=aec)
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    t = _run(node)
+    try:
+        # The AI starts speaking...
+        node._on_speaker_frame(topics.AudioOutFrame(
+            samples=np.full(node._frame_samples, 0.5,
+                            dtype=np.float32).tobytes()))
+        # ...and the mic hears exactly that, echoed back.
+        _capture(node, value=0.5)
+        assert _wait(lambda: got)
+        cleaned = np.frombuffer(got[0].samples, dtype=np.float32)
+        assert aec.calls == 1
+        assert np.allclose(cleaned, 0.0), (
+            "the AI's own voice was not cancelled out of the mic")
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_a_failing_aec_passes_audio_through(bus):
+    """A broken canceller must cost barge-in, never the microphone."""
+    class _Broken:
+        def process(self, near, far):
+            raise RuntimeError("speexdsp exploded")
+
+    node = _node(bus, aec=_Broken(), playback=False)
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    t = _run(node)
+    try:
+        _capture(node, value=0.3)
+        assert _wait(lambda: got), "a failing AEC silenced the mic"
+        assert np.allclose(np.frombuffer(got[0].samples, dtype=np.float32), 0.3)
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_no_aec_means_no_call_at_all(bus):
+    """The fast path stays free of a pointless passthrough call."""
+    node = _node(bus, aec=None, playback=False)
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    t = _run(node)
+    try:
+        _capture(node, value=0.7)
+        assert _wait(lambda: got)
+        assert np.allclose(np.frombuffer(got[0].samples, dtype=np.float32), 0.7)
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+# ── audio-thread safety ──────────────────────────────────────────
+
+def test_a_wedged_subscriber_never_blocks_the_audio_thread(bus):
+    """A blocked audio callback is a glitch you can hear. The bus hands
+    off with put_nowait, so a stuck consumer sheds frames instead of
+    stalling capture."""
+    gate = threading.Event()
+    bus.subscribe(topics.SENSE_MIC_PCM, lambda m: gate.wait(timeout=5.0))
+    node = _node(bus, playback=False)
+    t = _run(node)
+    try:
+        started = time.perf_counter()
+        for _ in range(50):
+            _capture(node)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.5, (
+            f"capture blocked for {elapsed:.2f}s behind a wedged subscriber")
+        assert node._frames_captured == 50
+    finally:
+        gate.set()
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_a_wrong_sized_frame_is_ignored(bus):
+    """speexdsp requires exact frame lengths; a short frame from a
+    backend hiccup must be dropped, not fed to the canceller."""
+    node = _node(bus, playback=False)
+    got = []
+    bus.subscribe(topics.SENSE_MIC_PCM, got.append)
+    t = _run(node)
+    try:
+        short = np.zeros((node._frame_samples // 2, 1), dtype=np.float32)
+        node._on_captured(short, short.shape[0], None, None)
+        time.sleep(0.3)
+        assert got == []
+        assert node._frames_captured == 0
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+# ── it is a well-behaved node ────────────────────────────────────
+
+def test_health_reports_the_audio_path(bus):
+    node = _node(bus)
+    t = _run(node)
+    try:
+        h = node.health()
+        assert h["capture"] is True and h["playback"] is True
+        assert h["sample_rate"] == node._sample_rate
+        assert "frames_captured" in h and "underruns" in h
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_teardown_closes_both_devices(bus):
+    node = _node(bus)
+    t = _run(node)
+    in_stream, out_stream = node._in_stream, node._out_stream
+    node.stop()
+    t.join(timeout=2)
+    assert in_stream.closed and out_stream.closed, "leaked an audio device"
+
+
+def test_capture_only_never_opens_a_speaker(bus):
+    """A body with a mic and no speaker must not fail to boot."""
+    node = _node(bus, playback=False)
+    t = _run(node)
+    try:
+        assert not node._out_stream.started
+    finally:
+        node.stop()
+        t.join(timeout=2)
