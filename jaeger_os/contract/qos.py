@@ -76,8 +76,28 @@ def _register(topic: str, qos: Qos) -> None:
 
 
 def qos_for(topic: str) -> Qos:
-    """Policy for ``topic``, falling back to :data:`DEFAULT_QOS`."""
-    return TOPIC_QOS.get(topic, DEFAULT_QOS)
+    """Policy for ``topic``, falling back to :data:`DEFAULT_QOS`.
+
+    Resolves INSTANCE paths through their canonical form, so every
+    camera gets the camera policy and every display the display policy
+    without the contract having to enumerate instances it cannot know.
+
+    Without that fallback the failure is silent and backwards: an
+    instanced frame topic would quietly take the 64-deep default
+    instead of its depth-2 policy — 230 MB of stale frames buffered on
+    a subscriber that stalled — and an instanced stop command would
+    lose RELIABLE exactly where it matters.
+    """
+    q = TOPIC_QOS.get(topic)
+    if q is not None:
+        return q
+    from jaeger_os.contract.paths import canonical
+    canon = canonical(topic)
+    if canon != topic:
+        q = TOPIC_QOS.get(canon)
+        if q is not None:
+            return q
+    return DEFAULT_QOS
 
 
 def _install_defaults() -> None:

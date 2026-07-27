@@ -151,3 +151,30 @@ def test_an_explicit_maxsize_overrides_policy():
         assert bus.stats()[topics.ACT_ESTOP_TRIGGER]["depth"] == 3
     finally:
         bus.close()
+
+
+# ── instances inherit their class's policy ───────────────────────
+
+def test_an_instance_path_inherits_its_canonical_policy():
+    """The bug this closes was silent and backwards: an instanced frame
+    topic took the 64-deep DEFAULT instead of its depth-2 policy, so a
+    stalled subscriber buffered 64 frames — 230 MB at 720p — of stale
+    pixels. It appeared the moment anyone used the instances the
+    hierarchy shipped, which is to say immediately."""
+    canon = qos_for(topics.ACT_DISPLAY_FRAME)
+    for instance in ("face0", "media0", "matrix7"):
+        live = qos_for(f"/act/display/{instance}/frame")
+        assert live == canon, f"{instance} fell back to the default"
+    assert canon.depth == 2
+
+
+def test_an_instanced_stop_command_keeps_reliable():
+    """Losing RELIABLE on an instance is a safety event, not a dropped
+    update — the one place the fallback must not miss."""
+    live = qos_for("/act/estop/unit0/trigger")
+    assert live.reliability == RELIABLE
+    assert live == qos_for(topics.ACT_ESTOP_TRIGGER)
+
+
+def test_an_unknown_instance_class_still_gets_the_default():
+    assert qos_for("/act/invented/inst0/thing") is DEFAULT_QOS
