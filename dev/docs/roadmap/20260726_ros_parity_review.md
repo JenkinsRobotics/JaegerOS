@@ -239,7 +239,7 @@ shape to leave on.
 |---|---|---|
 | 1 | Per-subscriber queues | ✅ `469a85a` — **534 ms → 0.1 ms** |
 | 2 | Bus catalog + external query | ✅ `b9b3d5c` + `a73c777` |
-| 3 | Topic remapping | ⛔ **blocked — needs a wire decision, see below** |
+| 3 | Topic remapping | ✅ `06c69d0` + `40b091f` — solved WITHOUT the wire change, see below |
 | 4 | `level` on `NodeHealth` + aggregator | ✅ `7c237ef` |
 | 5 | Per-topic QoS | ✅ `92cd519` |
 | 6 | Module telemetry convention | ✅ `7c237ef` — landed BETTER than proposed: in the `Node` base, so every node gets it rather than each module reinventing it |
@@ -303,3 +303,98 @@ to two already-declared topics.
 Until then, `node_id` on the envelope distinguishes instances. A
 subscriber must receive and discard, which is the waste this gap
 describes — real, and cheaper than a premature wire change.
+
+### Resolution — the analysis above asked the wrong question
+
+Built 2026-07-26 as `06c69d0` (grammar) + `40b091f` (migration), and
+**no wire change was needed**. Three frames were never required, the
+drift-hash test never broke, and JP01 needed no coordination.
+
+The mistake was equating the NEED with ROS's *mechanism*. What was
+actually wanted is "two instances of one module, without collision."
+ROS meets that with arbitrary rename (`-r /old:=/new`), which genuinely
+does require the name and the type to travel separately. But arbitrary
+rename is a much stronger property than the need, and it was the only
+part that forced the wire change.
+
+A hierarchy with a canonicalization rule meets the real need inside the
+existing two frames:
+
+```
+/act/display/face0/frame  ─┐
+/act/display/media0/frame ─┼─▶ canonical: /act/display/frame ─▶ DisplayFrame
+/act/display/matrix7/frame ┘
+```
+
+`msg.topic` still names the routing key AND still resolves the type —
+fusion intact, so frame 0 is unchanged. What changed is that resolution
+now *drops the instance segment first*, so an instance id can be runtime
+data the contract has never seen. One registration serves every
+instance, forever.
+
+The `Literal` pin on `msg.topic` did have to go — it cannot express
+"this value or any instance of it." That validation moved to
+`codec.decode`, comparing canonical forms, and came out strictly
+stronger: it still refuses a payload whose topic belongs to another
+class, and now permits instances.
+
+**Still not supported:** arbitrary remapping — pointing a subscriber at
+a name with no relationship to the contract. That remains a wire change
+(option 1) and remains unbuilt, because nothing needs it. The
+two-display case, which was the only cited trigger, is now served.
+
+**Cost, paid:** every module repo's `module.yaml` names flat topics and
+must be migrated when its `jaeger-os` pin is bumped. See the migration
+ledger below.
+
+---
+
+## Migration ledger — who is on which contract
+
+The framework migrated on branch `0.9.0`. Nothing else has, and how
+each repo pins `jaeger-os` decides whether that matters.
+
+| Repo | Pin | State |
+|---|---|---|
+| JaegerOS | — | ✅ migrated, 389 passing |
+| JaegerAnimation | `jaeger-os@0.9.0` (tag) | ✅ migrated, 106 passing |
+| JaegerAI | `jaeger-os@0.9.0` (tag) | ⬜ flat names, insulated by the tag |
+| JaegerKokoroTTS | `jaeger-os@0.9.0` (tag) | ⬜ flat names, insulated by the tag |
+| JaegerWhisperSTT | `jaeger-os@0.9.0` (tag) | ⬜ flat names, insulated by the tag |
+| JP01_Firmware | **`-e ../JaegerOS`** (editable) | ⚠ tracks this branch LIVE |
+
+The tag-pinned repos are not stale and not broken — they target the
+pinned contract and keep working until someone bumps the pin
+deliberately. That is the migration being schedulable rather than
+accidental.
+
+JP01 is the exception, and it surfaced a real defect.
+
+### JP01-CC01 duplicates the e-stop topic
+
+`controllers/JP01-CC01/core/topics.py` declares its own
+`ACT_ESTOP = "/act/estop"` and its own `EStop` message, rather than
+importing them from `jaeger_os.contract`. Both copies read `/act/estop`
+before this migration, so the duplication was invisible.
+
+Now the framework's `EStopLatch` subscribes to `/act/estop/trigger`
+while CC01 publishes on `/act/estop`, and **the latch never fires** —
+3 failures in `tests/test_estop.py` and `tests/test_node_formation.py`
+(236 still pass).
+
+This is CONVENTIONS law 1 — two copies of one truth — on the safety
+path. The rename did not cause it; it revealed it.
+
+Two fixes, in preference order:
+
+1. **CC01 imports the framework's e-stop** (`ACT_ESTOP_TRIGGER` and
+   `EStop` from `jaeger_os.contract.topics`), deleting its local copies.
+   This is exactly the contract-adoption swap JP01 4.0 P1 already
+   performs for `contract.ports` and `contract.wire`, extended to
+   `contract.topics`. Removes the failure class permanently.
+2. **One-line resync** — `ACT_ESTOP = "/act/estop/trigger"` in CC01's
+   `core/topics.py`. Restores green immediately; leaves the duplication,
+   so the next contract change desyncs it again.
+
+Owner: JP01 4.0. Not applied here — it is a safety-path change on
+another branch.
