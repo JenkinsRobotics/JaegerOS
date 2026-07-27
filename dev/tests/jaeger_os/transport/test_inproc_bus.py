@@ -34,7 +34,7 @@ def test_single_subscriber_receives_message(bus):
         received.append(msg)
         event.set()
 
-    bus.subscribe(topics.SENSE_TRANSCRIPT, cb)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, cb)
     bus.publish(topics.Transcript(text="hello"))
 
     assert event.wait(timeout=1.0), "subscriber didn't receive the message"
@@ -54,7 +54,7 @@ def test_multiple_subscribers_all_receive_message(bus):
         return cb
 
     for i in range(3):
-        bus.subscribe(topics.SENSE_TRANSCRIPT, make_cb(i))
+        bus.subscribe(topics.SENSE_STT_TRANSCRIPT, make_cb(i))
 
     bus.publish(topics.Transcript(text="fanout"))
 
@@ -90,14 +90,14 @@ def test_overflow_drops_the_oldest_and_never_blocks_the_publisher():
 
     bus = InProcBus(maxsize=2)
     try:
-        bus.subscribe(topics.SENSE_TRANSCRIPT, wedged)
+        bus.subscribe(topics.SENSE_STT_TRANSCRIPT, wedged)
         time.sleep(0.1)
         started = time.perf_counter()
         for i in range(50):
             bus.publish(topics.Transcript(text=f"m{i}"))
         elapsed = time.perf_counter() - started
         assert elapsed < 0.5, f"publishing blocked for {elapsed:.2f}s"
-        stats = bus.stats()[topics.SENSE_TRANSCRIPT]
+        stats = bus.stats()[topics.SENSE_STT_TRANSCRIPT]
         assert stats["dropped"] > 0, "overflow was not counted"
     finally:
         gate.set()
@@ -111,14 +111,14 @@ def test_a_slow_subscriber_does_not_delay_another_topic():
     fast, slow = [], []
     bus = InProcBus()
     try:
-        bus.subscribe(topics.SENSE_ANIMATION_STATE,
+        bus.subscribe(topics.ACT_DISPLAY_STATE,
                       lambda m: (time.sleep(0.05), slow.append(1)))
-        bus.subscribe(topics.SENSE_SPOKEN,
+        bus.subscribe(topics.ACT_SPEECH_SPOKEN,
                       lambda m: fast.append(time.perf_counter()))
         time.sleep(0.1)
         started = time.perf_counter()
         for _ in range(10):
-            bus.publish(topics.AnimationState(
+            bus.publish(topics.DisplayState(
                 state="playing", progress=0.0, elapsed_ms=0))
         bus.publish(topics.SpokenAck())
         deadline = time.perf_counter() + 5.0
@@ -136,7 +136,7 @@ def test_a_slow_subscriber_still_gets_all_its_own_messages():
     got = []
     bus = InProcBus()
     try:
-        bus.subscribe(topics.SENSE_TRANSCRIPT,
+        bus.subscribe(topics.SENSE_STT_TRANSCRIPT,
                       lambda m: (time.sleep(0.01), got.append(m)))
         time.sleep(0.1)
         for i in range(10):
@@ -154,7 +154,7 @@ def test_ordering_is_preserved_per_subscriber():
     got = []
     bus = InProcBus()
     try:
-        bus.subscribe(topics.SENSE_TRANSCRIPT, lambda m: got.append(m.text))
+        bus.subscribe(topics.SENSE_STT_TRANSCRIPT, lambda m: got.append(m.text))
         time.sleep(0.1)
         for i in range(20):
             bus.publish(topics.Transcript(text=str(i)))
@@ -181,8 +181,8 @@ def test_subscribers_only_get_their_topic(bus):
         speeches.append(msg)
         speeches_event.set()
 
-    bus.subscribe(topics.SENSE_TRANSCRIPT, transcript_cb)
-    bus.subscribe(topics.ACT_SPEECH, speech_cb)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, transcript_cb)
+    bus.subscribe(topics.ACT_SPEECH_SAY, speech_cb)
     bus.publish(topics.Transcript(text="for transcript"))
     bus.publish(topics.SpeechCommand(text="for speech"))
 
@@ -208,10 +208,10 @@ def test_unsubscribed_callback_stops_receiving(bus):
         else:
             received_before.set()
 
-    bus.subscribe(topics.SENSE_TRANSCRIPT, cb)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, cb)
     bus.publish(topics.Transcript(text="first"))
     assert received_before.wait(timeout=1.0)
-    bus.unsubscribe(topics.SENSE_TRANSCRIPT, cb)
+    bus.unsubscribe(topics.SENSE_STT_TRANSCRIPT, cb)
     bus.publish(topics.Transcript(text="second"))
     # Give the delivery thread a chance to dispatch (or not).
     time.sleep(0.1)
@@ -220,7 +220,7 @@ def test_unsubscribed_callback_stops_receiving(bus):
 
 def test_unsubscribe_unknown_callback_is_noop(bus):
     """Unsubscribing a callback that was never subscribed shouldn't raise."""
-    bus.unsubscribe(topics.SENSE_TRANSCRIPT, lambda m: None)
+    bus.unsubscribe(topics.SENSE_STT_TRANSCRIPT, lambda m: None)
 
 
 # ── request / ack (tool-RPC primitive) ────────────────────────────
@@ -237,10 +237,10 @@ def test_request_returns_matching_ack(bus):
             correlation_id=msg.correlation_id,
         ))
 
-    bus.subscribe(topics.ACT_SPEECH, fake_tts)
+    bus.subscribe(topics.ACT_SPEECH_SAY, fake_tts)
     ack = bus.request(
         topics.SpeechCommand(text="hi", correlation_id=cid),
-        ack_topic=topics.SENSE_SPOKEN,
+        ack_topic=topics.ACT_SPEECH_SPOKEN,
         timeout_s=1.0,
     )
     assert ack is not None
@@ -254,7 +254,7 @@ def test_request_times_out_on_no_ack(bus):
     cid = uuid.uuid4().hex
     ack = bus.request(
         topics.SpeechCommand(text="will fail", correlation_id=cid),
-        ack_topic=topics.SENSE_SPOKEN,
+        ack_topic=topics.ACT_SPEECH_SPOKEN,
         timeout_s=0.2,
     )
     assert ack is None
@@ -272,10 +272,10 @@ def test_request_ignores_wrong_correlation_id(bus):
             correlation_id=cid_other,
         ))
 
-    bus.subscribe(topics.ACT_SPEECH, stray_acker)
+    bus.subscribe(topics.ACT_SPEECH_SAY, stray_acker)
     ack = bus.request(
         topics.SpeechCommand(text="mine", correlation_id=cid_mine),
-        ack_topic=topics.SENSE_SPOKEN,
+        ack_topic=topics.ACT_SPEECH_SPOKEN,
         timeout_s=0.3,
     )
     assert ack is None  # timed out — wrong cid never satisfied us
@@ -291,17 +291,17 @@ def test_request_cleanup_unsubscribes_ack_callback(bus):
             ok=True, correlation_id=msg.correlation_id,
         ))
 
-    bus.subscribe(topics.ACT_SPEECH, fake_tts)
+    bus.subscribe(topics.ACT_SPEECH_SAY, fake_tts)
     bus.request(
         topics.SpeechCommand(text="hi", correlation_id=cid),
-        ack_topic=topics.SENSE_SPOKEN,
+        ack_topic=topics.ACT_SPEECH_SPOKEN,
         timeout_s=1.0,
     )
-    # The bus's _subscribers dict for SENSE_SPOKEN should be empty
+    # The bus's _subscribers dict for ACT_SPEECH_SPOKEN should be empty
     # (or list of length 0) — we never installed a permanent ack
     # subscriber, only the request-local one.
     with bus._subs_lock:
-        assert bus._subscribers.get(topics.SENSE_SPOKEN, []) == [], (
+        assert bus._subscribers.get(topics.ACT_SPEECH_SPOKEN, []) == [], (
             "request() leaked its per-call ack subscription"
         )
 
@@ -319,8 +319,8 @@ def test_buggy_subscriber_doesnt_kill_bus(bus, capsys):
     def good(msg):
         fired.set()
 
-    bus.subscribe(topics.SENSE_TRANSCRIPT, bad)
-    bus.subscribe(topics.SENSE_TRANSCRIPT, good)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, bad)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, good)
     bus.publish(topics.Transcript(text="ping"))
 
     assert fired.wait(timeout=1.0), "good subscriber didn't fire"
@@ -355,8 +355,8 @@ def test_close_stops_every_subscriber_worker():
     """There is no single delivery thread any more — each subscriber
     has its own, and close() must stop all of them."""
     bus = InProcBus()
-    bus.subscribe(topics.SENSE_TRANSCRIPT, lambda m: None)
-    bus.subscribe(topics.SENSE_SPOKEN, lambda m: None)
+    bus.subscribe(topics.SENSE_STT_TRANSCRIPT, lambda m: None)
+    bus.subscribe(topics.ACT_SPEECH_SPOKEN, lambda m: None)
     threads = [s._thread for subs in bus._subscribers.values() for s in subs]
     assert len(threads) == 2
     bus.close()
@@ -368,9 +368,9 @@ def test_unsubscribe_stops_that_subscribers_worker():
     bus = InProcBus()
     cb = lambda m: None          # noqa: E731
     try:
-        bus.subscribe(topics.SENSE_TRANSCRIPT, cb)
-        thread = bus._subscribers[topics.SENSE_TRANSCRIPT][0]._thread
-        bus.unsubscribe(topics.SENSE_TRANSCRIPT, cb)
+        bus.subscribe(topics.SENSE_STT_TRANSCRIPT, cb)
+        thread = bus._subscribers[topics.SENSE_STT_TRANSCRIPT][0]._thread
+        bus.unsubscribe(topics.SENSE_STT_TRANSCRIPT, cb)
         assert not thread.is_alive(), "worker outlived its subscription"
     finally:
         bus.close()

@@ -22,44 +22,64 @@ def test_frame_buffer_is_in_the_contract():
     assert fb.is_final is False
 
 
-# ── AnimationFrame: pixels, with pacing ──────────────────────────
+# ── DisplayFrame: pixels, with pacing ──────────────────────────
 
 def test_animation_frame_roundtrips():
-    msg = topics.AnimationFrame(
+    msg = topics.DisplayFrame(
         data=b"\x01\x02\x03\x04", width=1, height=1,
         duration_ms=40, is_final=True)
-    assert msg.topic == "/sense/animation_frame"
+    assert msg.topic == "/act/display/frame"
     back = msgspec.msgpack.decode(
-        msgspec.msgpack.encode(msg), type=topics.AnimationFrame)
+        msgspec.msgpack.encode(msg), type=topics.DisplayFrame)
     assert back.duration_ms == 40 and back.is_final is True
 
 
-def test_animation_frame_carries_what_media_frame_cannot():
-    """The reason this topic exists. A decoder knows per-frame duration
-    (a GIF's delays vary within one file); without carrying it, a
-    subscriber has to guess a frame rate."""
-    anim = set(topics.AnimationFrame.__struct_fields__)
-    media = set(topics.MediaFrame.__struct_fields__)
-    assert {"duration_ms", "is_final"} <= anim
-    assert not ({"duration_ms", "is_final"} & media)
+def test_a_frame_carries_its_own_pacing():
+    """A decoder knows per-frame duration — a GIF's delays vary within
+    one file. Without carrying it, a subscriber has to guess a frame
+    rate and infer clip ends from a separate topic with no ordering
+    guarantee."""
+    fields = set(topics.DisplayFrame.__struct_fields__)
+    assert {"duration_ms", "is_final"} <= fields
 
 
-def test_frame_topics_are_distinct():
-    """A renderer must be able to subscribe to the FACE without also
-    receiving arbitrary media playback."""
-    assert topics.SENSE_ANIMATION_FRAME != topics.SENSE_MEDIA_FRAME
+def test_one_frame_topic_serves_every_display():
+    """There were once two nearly identical frame topics — an
+    "animation" one and a "media" one — so a renderer could subscribe to
+    the face without also receiving arbitrary media playback. The
+    instance segment does that job now, so the duplication is gone.
+
+    This is the test that the separation is genuinely still available.
+    """
+    from jaeger_os.contract.paths import for_instance, matches
+
+    face = for_instance(topics.ACT_DISPLAY_FRAME, "face0")
+    media = for_instance(topics.ACT_DISPLAY_FRAME, "media0")
+    assert face != media
+
+    face_only = "/act/display/face0/"
+    assert matches(face_only, face)
+    assert not matches(face_only, media), \
+        "subscribing to the face would also deliver media playback"
 
 
-# ── AnimationStats: telemetry, off the pixel path ────────────────
+def test_both_frame_kinds_decode_through_one_registration():
+    """One class, so one decoder path — the point of merging."""
+    for instance in ("face0", "media0", "matrix7"):
+        live = f"/act/display/{instance}/frame"
+        assert topics.class_for_topic(live) is topics.DisplayFrame
+
+
+# ── DisplayStats: telemetry, off the pixel path ────────────────
 
 def test_animation_stats_reports_framerate():
-    s = topics.AnimationStats(
+    s = topics.DisplayStats(
         adapter="gif", asset_path="idle.gif", width=64, height=64,
         fps_actual=28.5, fps_target=30.0, frames_emitted=100,
         frames_dropped=2, decode_ms=1.4, queue_depth=0)
-    assert s.topic == "/sense/animation_stats"
+    assert s.topic == "/act/display/stats"
     back = msgspec.msgpack.decode(
-        msgspec.msgpack.encode(s), type=topics.AnimationStats)
+        msgspec.msgpack.encode(s), type=topics.DisplayStats)
     assert back.fps_actual == 28.5
     assert back.frames_dropped == 2
 
@@ -67,15 +87,15 @@ def test_animation_stats_reports_framerate():
 def test_stats_is_not_the_frame_topic():
     """Monitoring a face's health must not require subscribing to its
     full pixel stream."""
-    assert "data" not in topics.AnimationStats.__struct_fields__
-    assert topics.SENSE_ANIMATION_STATS != topics.SENSE_ANIMATION_FRAME
+    assert "data" not in topics.DisplayStats.__struct_fields__
+    assert topics.ACT_DISPLAY_STATS != topics.ACT_DISPLAY_FRAME
 
 
 # ── registration ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("topic,cls", [
-    ("/sense/animation_frame", "AnimationFrame"),
-    ("/sense/animation_stats", "AnimationStats"),
+    ("/act/display/frame", "DisplayFrame"),
+    ("/act/display/stats", "DisplayStats"),
 ])
 def test_registered_in_the_codec(topic, cls):
     """An unregistered Struct cannot ride the ZMQ bus."""

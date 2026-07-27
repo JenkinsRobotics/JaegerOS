@@ -29,7 +29,7 @@ class _Busy(Node):
     """Publishes every tick, so tx_rate is non-zero."""
 
     def tick(self):
-        self.publish(topics.AnimationState(
+        self.publish(topics.DisplayState(
             state="idle", progress=1.0, elapsed_ms=0))
         time.sleep(0.02)
 
@@ -64,7 +64,7 @@ def _wait_health(seen, timeout=4.0, n=1):
 
 def test_health_carries_measured_rates(bus):
     seen = []
-    bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+    bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
     node = _Busy(bus=bus, name="busy", install_signal_handlers=False)
     thread = _run(node)
     try:
@@ -83,7 +83,7 @@ def test_no_module_had_to_ask_for_telemetry(bus):
     """_Busy declares nothing about telemetry — it is a plain Node. That
     is the point: the base measures it for everyone."""
     seen = []
-    bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+    bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
     node = _Busy(bus=bus, name="busy", install_signal_handlers=False)
     thread = _run(node)
     try:
@@ -98,7 +98,7 @@ def test_no_module_had_to_ask_for_telemetry(bus):
 
 def test_a_healthy_node_reports_ok(bus):
     seen = []
-    bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+    bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
     node = _Busy(bus=bus, name="busy", install_signal_handlers=False)
     thread = _run(node)
     try:
@@ -113,7 +113,7 @@ def test_a_node_erroring_every_tick_reports_warn(bus):
     """RUNNING but unwell. Without a level this is indistinguishable
     from healthy, which is exactly gap 2a."""
     seen = []
-    bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+    bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
     node = _Broken(bus=bus, name="broken", install_signal_handlers=False)
     thread = _run(node)
     try:

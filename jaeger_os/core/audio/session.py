@@ -44,7 +44,7 @@ class AudioSessionConfig:
     # LLM gate (operator-locked 2026-06-07): the node owns its
     # full domain.  AudioSession runs an LLM-based <ignore>/<reply>
     # classification AFTER deterministic filters; only confirmed
-    # messages are published to /sense/transcript.  The brain agent
+    # messages are published to /sense/stt/transcript.  The brain agent
     # never sees raw noise.
     llm_gate: bool = True
     # Max tokens the gate LLM call generates — only need enough for

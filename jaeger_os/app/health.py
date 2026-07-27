@@ -1,14 +1,14 @@
 """NodeHealth heartbeats + the liveness cache.
 
 Vocabulary is the Kubernetes split: *liveness* = heartbeats arriving
-on ``/sense/node_health`` (and, for subprocess nodes, the process being
+on ``/sys/node/health`` (and, for subprocess nodes, the process being
 alive); *readiness* = whatever the app's capability layer derives
 from the cached details. The cache is the HostMonitor idea — one
 subscriber holds the latest health per node so surfaces and the
 supervisor ask a dict instead of each holding subscriptions.
 
 Canon type (0.8 U3): ``jaeger_os.transport.topics.NodeHealth`` — a
-msgspec ``Struct`` — on ``topics.SENSE_NODE_HEALTH`` (``/sense/node_health``).
+msgspec ``Struct`` — on ``topics.SYS_NODE_HEALTH`` (``/sys/node/health``).
 Before U3 this module carried its OWN plain-dataclass ``NodeHealth`` on a
 DIFFERENT topic (``/sys/node_health``) that nothing published — every
 ``nodes.base.Node`` now heartbeats on the real topic (see
@@ -50,7 +50,7 @@ class HealthCache:
         self._lock = threading.Lock()
         self._latest: dict[str, Any] = {}
         self._ts: dict[str, float] = {}
-        bus.subscribe(topics.SENSE_NODE_HEALTH, self._on_health)
+        bus.subscribe(topics.SYS_NODE_HEALTH, self._on_health)
 
     def _on_health(self, msg: Any) -> None:
         node = getattr(msg, "node", "")

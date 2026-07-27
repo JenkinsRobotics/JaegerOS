@@ -90,9 +90,9 @@ class InProcBus(Bus):
         Matching is PREFIX-based, mirroring ZMQ SUB semantics exactly, so
         a hierarchy behaves the same on both transports:
 
-            /sensor/                    every sensor
-            /sensor/camera/             every camera
-            /sensor/camera/cam0/        one camera
+            /sense/                    every input
+            /sense/camera/             every camera
+            /sense/camera/cam0/        one camera
 
         Behaviour diverging between ``inproc`` and ``zmq`` would be a
         trap — code that worked fused would break the moment a node was
@@ -122,8 +122,8 @@ class InProcBus(Bus):
         """Subscribe to an exact topic, or to a PREFIX ending in "/".
 
         A trailing separator is what distinguishes the two, and it is
-        required for prefixes: without it ``/sensor/cam`` would match
-        ``/sensor/camera/...`` and silently deliver a stream nobody
+        required for prefixes: without it ``/sense/cam`` would match
+        ``/sense/camera/...`` and silently deliver a stream nobody
         asked for.
         """
         policy = qos_for(topic)

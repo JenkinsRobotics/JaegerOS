@@ -1,13 +1,13 @@
 """Topic paths — a hierarchy you can subscribe to at any level.
 
-    /sensor/camera/cam0/image_raw
-     └cat──┘ └class┘ └inst┘ └─msg─┘
+    /sense/camera/cam0/image_raw
+     └cat─┘ └class┘ └inst┘ └─msg─┘
 
 Subscribe to any prefix and the TRANSPORT filters for you:
 
-    /sensor/                    every sensor
-    /sensor/camera/             every camera
-    /sensor/camera/cam0/        just that one
+    /sense/                     every input
+    /sense/camera/              every camera
+    /sense/camera/cam0/         just that one
 
 That last property is the point. A flat namespace forces a consumer to
 receive everything and discard what it does not want — free in-process,
@@ -40,12 +40,21 @@ SEP = "/"
 #: Categories a path may start with. A closed set on purpose — an
 #: unbounded vocabulary is how a namespace turns back into a flat one
 #: with slashes in it.
+#:
+#: Only three, and the split is DIRECTION relative to the brain — the
+#: same one the contract has used since 0.1. Direction is the one
+#: property of a topic that never becomes debatable: a camera frame
+#: flows in, a pixel buffer flows out, and no amount of argument moves
+#: either. Every richer taxonomy we tried ("sensor" vs "sense" for raw
+#: vs derived, "face" for rendered output) forces a judgement call at
+#: each new topic and nothing routes on the answer.
 CATEGORIES = (
-    "sensor",   # something measuring the world (camera, imu, mic, range)
-    "act",      # a command TO something (motion, speech, light, estop)
-    "sense",    # derived/processed observations (transcript, detections)
-    "face",     # rendered output surfaces (window, matrix, strip)
-    "sys",      # framework's own traffic (health, meta, log)
+    "sense",    # anything flowing IN: camera, mic, imu, range, touch,
+                # and derived readings too (transcript, detections)
+    "act",      # anything flowing OUT: motor, display, speaker, light,
+                # estop. A display is an actuator that takes pixels the
+                # way a motor is one that takes velocity.
+    "sys",      # the framework's own traffic (health, meta, log)
 )
 
 
@@ -82,8 +91,8 @@ class TopicPath:
     def prefix(self) -> str:
         """The subscribable prefix naming exactly this instance.
 
-        Trailing separator on purpose: without it ``/sensor/cam`` would
-        prefix-match ``/sensor/camera/...``, and a subscriber would
+        Trailing separator on purpose: without it ``/sense/cam`` would
+        prefix-match ``/sense/camera/...``, and a subscriber would
         silently receive a stream it never asked for.
         """
         if self.instance:
@@ -147,8 +156,8 @@ def instance_of(path: str) -> str:
 def for_instance(canonical_path: str, instance: str) -> str:
     """Build the live path for ``instance`` of a canonical topic.
 
-        for_instance("/sensor/camera/image_raw", "cam0")
-        -> "/sensor/camera/cam0/image_raw"
+        for_instance("/sense/camera/image_raw", "cam0")
+        -> "/sense/camera/cam0/image_raw"
     """
     p = parse(canonical_path)
     if p.instance:

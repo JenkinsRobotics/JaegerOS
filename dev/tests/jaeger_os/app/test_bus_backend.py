@@ -111,7 +111,7 @@ def test_a_zmq_bus_round_trips_in_process(tmp_path):
     seen = []
     try:
         app.boot()
-        app.bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+        app.bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
         time.sleep(0.3)  # SUB filters need to reach the broker
         app.bus.publish(topics.NodeHealth(node="x", state="RUNNING"))
         deadline = time.monotonic() + 3.0
@@ -136,7 +136,7 @@ def test_a_subprocess_node_reaches_the_parent_bus(tmp_path, monkeypatch):
     seen = []
     try:
         app.boot()
-        app.bus.subscribe(topics.SENSE_NODE_HEALTH, seen.append)
+        app.bus.subscribe(topics.SYS_NODE_HEALTH, seen.append)
         deadline = time.monotonic() + 15.0
         while not seen and time.monotonic() < deadline:
             time.sleep(0.05)

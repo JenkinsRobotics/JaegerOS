@@ -28,8 +28,8 @@ def test_an_unlisted_topic_gets_the_default():
 
 def test_stop_commands_are_reliable():
     """The messages where losing one is a safety event."""
-    for topic in (topics.ACT_ESTOP, topics.ACT_SPEECH_STOP,
-                  topics.ACT_ANIMATION_STOP):
+    for topic in (topics.ACT_ESTOP_TRIGGER, topics.ACT_SPEECH_STOP,
+                  topics.ACT_DISPLAY_STOP):
         assert qos_for(topic).reliability == RELIABLE, topic
 
 
@@ -37,8 +37,8 @@ def test_frames_keep_only_the_newest():
     """A renderer that falls behind should show the NEWEST frame, not
     work through stale ones. Buffering 64 video frames is 230 MB of
     latency nobody wants to watch."""
-    for topic in (topics.SENSE_ANIMATION_FRAME, topics.SENSE_MEDIA_FRAME,
-                  topics.SENSE_CAMERA_FRAME):
+    for topic in (topics.ACT_DISPLAY_FRAME, topics.ACT_DISPLAY_FRAME,
+                  topics.SENSE_CAMERA_IMAGE_RAW):
         q = qos_for(topic)
         assert q.depth <= 2, topic
         assert q.reliability == BEST_EFFORT, topic
@@ -46,8 +46,8 @@ def test_frames_keep_only_the_newest():
 
 def test_a_frame_is_not_treated_like_an_estop():
     """The whole point of the gap, in one assertion."""
-    frame = qos_for(topics.SENSE_ANIMATION_FRAME)
-    estop = qos_for(topics.ACT_ESTOP)
+    frame = qos_for(topics.ACT_DISPLAY_FRAME)
+    estop = qos_for(topics.ACT_ESTOP_TRIGGER)
     assert frame.depth != estop.depth
     assert frame.reliability != estop.reliability
 
@@ -64,12 +64,12 @@ def test_a_bad_policy_is_refused_at_construction():
 def test_subscriptions_are_sized_by_topic_policy():
     bus = InProcBus()
     try:
-        bus.subscribe(topics.SENSE_ANIMATION_FRAME, lambda m: None)
-        bus.subscribe(topics.ACT_ESTOP, lambda m: None)
+        bus.subscribe(topics.ACT_DISPLAY_FRAME, lambda m: None)
+        bus.subscribe(topics.ACT_ESTOP_TRIGGER, lambda m: None)
         stats = bus.stats()
-        assert stats[topics.SENSE_ANIMATION_FRAME]["depth"] == 2
-        assert stats[topics.ACT_ESTOP]["depth"] == 256
-        assert stats[topics.ACT_ESTOP]["reliability"] == RELIABLE
+        assert stats[topics.ACT_DISPLAY_FRAME]["depth"] == 2
+        assert stats[topics.ACT_ESTOP_TRIGGER]["depth"] == 256
+        assert stats[topics.ACT_ESTOP_TRIGGER]["reliability"] == RELIABLE
     finally:
         bus.close()
 
@@ -86,12 +86,12 @@ def test_a_shallow_frame_queue_keeps_the_newest(caplog):
 
     bus = InProcBus()
     try:
-        bus.subscribe(topics.SENSE_ANIMATION_FRAME, wedged)
+        bus.subscribe(topics.ACT_DISPLAY_FRAME, wedged)
         time.sleep(0.1)
         for i in range(40):
-            bus.publish(topics.AnimationFrame(width=1, height=1, seq=i))
+            bus.publish(topics.DisplayFrame(width=1, height=1, seq=i))
         time.sleep(0.2)
-        stats = bus.stats()[topics.SENSE_ANIMATION_FRAME]
+        stats = bus.stats()[topics.ACT_DISPLAY_FRAME]
         assert stats["dropped"] > 30, "a depth-2 queue should shed heavily"
         gate.set()
         time.sleep(0.3)
@@ -109,16 +109,16 @@ def test_a_reliable_topic_buffers_deeply_instead_of_shedding():
     seen = []
     bus = InProcBus()
     try:
-        bus.subscribe(topics.ACT_ANIMATION_STOP,
+        bus.subscribe(topics.ACT_DISPLAY_STOP,
                       lambda m: (time.sleep(0.001), seen.append(m)))
         time.sleep(0.1)
         for _ in range(100):
-            bus.publish(topics.AnimationStop())
+            bus.publish(topics.DisplayStop())
         deadline = time.perf_counter() + 5.0
         while len(seen) < 100 and time.perf_counter() < deadline:
             time.sleep(0.01)
         assert len(seen) == 100, f"lost {100 - len(seen)} stop commands"
-        assert bus.stats()[topics.ACT_ANIMATION_STOP]["dropped"] == 0
+        assert bus.stats()[topics.ACT_DISPLAY_STOP]["dropped"] == 0
     finally:
         bus.close()
 
@@ -130,14 +130,14 @@ def test_a_reliable_overflow_is_impossible_to_miss(capfd):
     gate = threading.Event()
     bus = InProcBus(maxsize=1)          # force overflow deterministically
     try:
-        bus.subscribe(topics.ACT_ESTOP, lambda m: gate.wait(timeout=5.0))
+        bus.subscribe(topics.ACT_ESTOP_TRIGGER, lambda m: gate.wait(timeout=5.0))
         time.sleep(0.1)
         for _ in range(20):
             bus.publish(topics.EStop())
         time.sleep(0.2)
         err = capfd.readouterr().err
         assert "RELIABLE" in err and "LOST" in err
-        assert bus.stats()[topics.ACT_ESTOP]["dropped"] > 0
+        assert bus.stats()[topics.ACT_ESTOP_TRIGGER]["dropped"] > 0
     finally:
         gate.set()
         bus.close()
@@ -147,7 +147,7 @@ def test_an_explicit_maxsize_overrides_policy():
     """Tests need deterministic overflow; production should not use it."""
     bus = InProcBus(maxsize=3)
     try:
-        bus.subscribe(topics.ACT_ESTOP, lambda m: None)
-        assert bus.stats()[topics.ACT_ESTOP]["depth"] == 3
+        bus.subscribe(topics.ACT_ESTOP_TRIGGER, lambda m: None)
+        assert bus.stats()[topics.ACT_ESTOP_TRIGGER]["depth"] == 3
     finally:
         bus.close()

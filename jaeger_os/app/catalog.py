@@ -1,13 +1,13 @@
 """BusCatalog — what is running, and what does it talk to?
 
-Every node announces itself on ``/sense/node_meta`` when it reaches
+Every node announces itself on ``/sys/node/meta`` when it reaches
 RUNNING. This collects those announcements into the answer ROS gives
 with ``ros2 node list`` / ``ros2 topic info`` and JaegerOS previously
 could not give at all: debugging a live graph meant reading source.
 
     catalog = BusCatalog(bus).attach()
     catalog.nodes()                  # {"animation": NodeMeta, ...}
-    catalog.publishers_of("/sense/animation_frame")   # ["animation"]
+    catalog.publishers_of("/act/display/frame")   # ["animation"]
     catalog.topics()                 # every topic anyone touches
 
 Deliberately passive: it subscribes and listens. It never asks a node
@@ -41,7 +41,7 @@ class BusCatalog:
 
     def attach(self) -> "BusCatalog":
         if not self._attached:
-            self._bus.subscribe(topics.SENSE_NODE_META, self._on_meta)
+            self._bus.subscribe(topics.SYS_NODE_META, self._on_meta)
             self._attached = True
         return self
 
@@ -49,7 +49,7 @@ class BusCatalog:
         if not self._attached:
             return
         try:
-            self._bus.unsubscribe(topics.SENSE_NODE_META, self._on_meta)
+            self._bus.unsubscribe(topics.SYS_NODE_META, self._on_meta)
         except Exception:  # noqa: BLE001
             pass
         self._attached = False

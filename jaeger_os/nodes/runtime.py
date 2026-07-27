@@ -15,7 +15,7 @@ Two operations
   during boot prewarm.
 * :func:`ensure_audio_session_node` starts the one mic/AEC/STT owner
   for monolithic voice mode, so TUI and other consumers read
-  ``/sense/transcript`` instead of opening their own mic.
+  ``/sense/stt/transcript`` instead of opening their own mic.
 
 Track A.7 (the ZMQ broker) will add a multi-process variant: the
 runtime asks the operator's ``--mode`` choice and either returns

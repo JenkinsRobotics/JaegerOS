@@ -39,12 +39,12 @@ from jaeger_os.transport import topics
 # formats is also a single line.
 
 BINARY_TOPICS: frozenset[str] = frozenset({
-    topics.SENSE_AUDIO_IN,
-    topics.ACT_AUDIO_OUT,
-    # /sense/camera_frame (CameraFrame) carries JPEG/PNG/raw bytes as the
+    topics.SENSE_MIC_PCM,
+    topics.ACT_SPEAKER_PCM,
+    # /sense/camera/image_raw (CameraFrame) carries JPEG/PNG/raw bytes as the
     # main payload — MessagePack avoids the base64 hop JSON would
     # require, and the smaller wire form matters at 10-30 fps.
-    topics.SENSE_CAMERA_FRAME,
+    topics.SENSE_CAMERA_IMAGE_RAW,
 })
 
 
@@ -52,7 +52,7 @@ def is_binary_topic(topic: str) -> bool:
     """True if ``topic`` rides MessagePack on the wire, False if JSON.
 
     Instance-aware: every instance of a binary topic is binary, so
-    /sensor/camera/cam0/image_raw resolves through its canonical form
+    /sense/camera/cam0/image_raw resolves through its canonical form
     rather than silently falling back to JSON for a frame of pixels."""
     return topic in BINARY_TOPICS or canonical(topic) in BINARY_TOPICS
 

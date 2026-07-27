@@ -15,7 +15,7 @@ operable. This is the same idea on JaegerOS's own primitives:
     # from anywhere else
     $ python -m jaeger_os.app.control nodes
     $ python -m jaeger_os.app.control stop animation
-    $ python -m jaeger_os.app.control publish /act/animation '{"adapter":"gif"}'
+    $ python -m jaeger_os.app.control publish /act/display/play '{"adapter":"gif"}'
 
 **Transport.** A ZMQ REP socket, independent of whichever bus backend
 the app runs — control has to work on an in-process app too, and an

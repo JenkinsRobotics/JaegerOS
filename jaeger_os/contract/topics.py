@@ -20,16 +20,33 @@ microseconds matter.  See ``dev/docs/history/ROADMAP_0.4.md`` open question
 
 Namespace
 ---------
-* ``/sense/*`` — inputs the brain reads (mic, STT output, vision,
-  touch, encoders, TTS-done acks).
-* ``/act/*``   — commands the brain writes (speech requests, audio
-  frames bound for speakers, motor commands, LED commands).
-* ``/health/*`` — reserved for the per-node liveness ticks
-  (Track D); not declared here yet.
+Paths obey the grammar in :mod:`jaeger_os.contract.paths` —
+``/<category>/<class>/<message>``, optionally with an instance id:
+``/sense/camera/cam0/image_raw``.  Subscribe to any prefix and the
+transport filters for you.
+
+Three categories, split by DIRECTION relative to the brain.  Direction
+is the one property of a topic that never becomes debatable — a camera
+frame flows in, a pixel buffer flows out, and no argument moves either:
+
+* ``/sense/*`` — input devices: camera, mic, touch, encoders, and
+  derived readings (transcript, detections).
+* ``/act/*``   — output devices: motor, display, speaker, light, estop.
+  A display is an actuator that takes pixels the way a motor is one
+  that takes velocity.
+* ``/sys/*``   — the framework's own traffic: health, node meta,
+  tracing.
+
+The class segment names the DEVICE, and everything about one device
+lives under one prefix — its command, its data and its feedback.
+Subscribing to ``/act/display/face0/`` shows that device's whole
+conversation; splitting feedback into a separate category would
+scatter one device across two trees.
 
 Adding a new topic
 ------------------
-1. Add an ``UPPER_SNAKE_CASE`` constant.
+1. Add an ``UPPER_SNAKE_CASE`` constant whose value parses under
+   :func:`jaeger_os.contract.paths.parse`.
 2. Add a :class:`msgspec.Struct` subclass that inherits
    :class:`TopicMessage`, with
    ``topic: str = CONSTANT``.
@@ -52,68 +69,81 @@ import msgspec
 
 
 # ── topic name constants ──────────────────────────────────────────
+#
+# Every constant here is CANONICAL — instance-free.  A system with two
+# cameras publishes on /sense/camera/cam0/image_raw and
+# /sense/camera/cam1/image_raw; both resolve back to the single
+# registration below.  Build a live path with
+# :func:`jaeger_os.contract.paths.for_instance`.
 
-SENSE_AUDIO_IN = "/sense/audio_in"
-SENSE_TRANSCRIPT = "/sense/transcript"
-SENSE_USER_SPEECH_START = "/sense/user_speech_start"
-SENSE_GATE_DECISION = "/sense/gate_decision"
-SENSE_CAMERA_FRAME = "/sense/camera_frame"
-# Back-compat alias for code that still imports the old 0.4 draft name.
-# Do not register this as a separate topic; raw frames live on
-# /sense/camera_frame. Reserve /sense/vision_analysis for inference output.
-SENSE_VISION = SENSE_CAMERA_FRAME
-SENSE_VISION_ANALYSIS = "/sense/vision_analysis"
-SENSE_TOUCH = "/sense/touch"
-SENSE_PROPRIO = "/sense/proprio"
-SENSE_SPOKEN = "/sense/spoken"
-SENSE_TTS_CHUNK = "/sense/tts_chunk"
-SENSE_TRACE_STEP = "/sense/trace_step"
+# ── /sense/ — input devices ───────────────────────────────────────
 
-ACT_SPEECH = "/act/speech"
-ACT_AUDIO_OUT = "/act/audio_out"
-ACT_MOTION = "/act/motion"
-ACT_LIGHT = "/act/light"
+SENSE_CAMERA_IMAGE_RAW = "/sense/camera/image_raw"
+SENSE_MIC_PCM = "/sense/mic/pcm"
+SENSE_TOUCH_EVENT = "/sense/touch/event"
+SENSE_PROPRIO_STATE = "/sense/proprio/state"
 
-# 0.5 — animation / timeline / skill-tree topics.
-ACT_ANIMATION = "/act/animation"
-ACT_TIMELINE = "/act/timeline"
-SENSE_ANIMATION_STATE = "/sense/animation_state"
-SENSE_TIMELINE_PROGRESS = "/sense/timeline_progress"
-SENSE_XP_AWARDED = "/sense/xp_awarded"
+# Derived readings.  Still inputs: they flow toward the brain, and
+# nothing downstream cares whether a reading came off a wire or out of
+# a model.
+SENSE_STT_TRANSCRIPT = "/sense/stt/transcript"
+SENSE_STT_SPEECH_START = "/sense/stt/speech_start"
+SENSE_VISION_ANALYSIS = "/sense/vision/analysis"
 
-# 0.5 — media node: a file → RGBA frames on the bus.  Local renderers
-# (the floating media player) subscribe in-process; the same frames ride
-# the ZMQ bus over TCP to a device node (e.g. a Jetson) for the
-# upstream-render-on-Mac / downstream-display split.
-ACT_MEDIA = "/act/media"
-SENSE_MEDIA_FRAME = "/sense/media_frame"
-SENSE_MEDIA_STATE = "/sense/media_state"
+# ── /act/ — output devices ────────────────────────────────────────
 
-# 0.9 — the animation module's own outputs.  An engine module is
-# responsible for declaring every input and output a host might want to
-# drive or monitor; the framework only provides the pub/sub.  Rendered
-# pixels and render telemetry are two different things and get two
-# different topics, so a host can monitor a face's health without
-# subscribing to its (large, high-rate) pixel stream.
-SENSE_ANIMATION_FRAME = "/sense/animation_frame"
-SENSE_ANIMATION_STATS = "/sense/animation_stats"
+# A display is an actuator that takes pixels the way a motor is one
+# that takes velocity.  One prefix carries the whole conversation with
+# it: what to play, the pixels, how it is going.
+#
+# There used to be two of each of these — an "animation" set and a
+# "media" set — purely so a renderer could subscribe to the face
+# without also receiving arbitrary media playback.  That was a
+# workaround for a flat namespace.  The instance segment does that job
+# now (/act/display/face0/ vs /act/display/media0/), so one set of
+# messages serves both and the adapter field says what is playing.
+ACT_DISPLAY_PLAY = "/act/display/play"
+ACT_DISPLAY_STOP = "/act/display/stop"
+ACT_DISPLAY_FRAME = "/act/display/frame"
+ACT_DISPLAY_STATE = "/act/display/state"
+# Render telemetry is a SEPARATE topic, not a field on the frame: a
+# host asking "is this face keeping up?" must not have to subscribe to
+# the pixel stream to find out.  Published on a low fixed cadence.
+ACT_DISPLAY_STATS = "/act/display/stats"
 
-# 0.9 — node introspection. Every node announces what it is and what it
+ACT_SPEECH_SAY = "/act/speech/say"
+ACT_SPEECH_STOP = "/act/speech/stop"
+ACT_SPEECH_SPOKEN = "/act/speech/spoken"     # done-ack, back from the device
+ACT_SPEECH_CHUNK = "/act/speech/chunk"       # synthesised audio, in flight
+ACT_SPEAKER_PCM = "/act/speaker/pcm"
+
+ACT_MOTOR_COMMAND = "/act/motor/command"
+ACT_LIGHT_SET = "/act/light/set"
+ACT_ESTOP_TRIGGER = "/act/estop/trigger"
+
+ACT_TIMELINE_RUN = "/act/timeline/run"
+ACT_TIMELINE_PROGRESS = "/act/timeline/progress"
+
+# ── /sys/ — the framework's own traffic ───────────────────────────
+
+# Node introspection.  Every node announces what it is and what it
 # talks to, so a live system can be asked what is publishing what
-# without reading anyone's source. This is the bus catalog; ROS gets the
-# same answer from `ros2 topic info`.
-SENSE_NODE_META = "/sense/node_meta"
-SENSE_SKILL_LEVEL_UP = "/sense/skill_level_up"
-SENSE_SKILL_UNLOCKED = "/sense/skill_unlocked"
-SENSE_SKILL_MASTERED = "/sense/skill_mastered"
+# without reading anyone's source.  ROS gets the same answer from
+# `ros2 topic info`.
+SYS_NODE_HEALTH = "/sys/node/health"
+SYS_NODE_META = "/sys/node/meta"
+SYS_TRACE_STEP = "/sys/trace/step"
+SYS_GATE_DECISION = "/sys/gate/decision"
 
-# Control topics — interrupt / coordination commands ("stop /
-# pause / resume what's in flight") rather than "do this action".
-# Kept under ``/act/`` so the SUB-filter prefix at the brain side
-# stays uniform; future control topics (mic_pause,
-# stt_open_followup) will sit alongside.
-ACT_SPEECH_STOP = "/act/speech_stop"
-ACT_ANIMATION_STOP = "/act/animation_stop"
+# Skill-tree events.  These are PRODUCT-tier — they neither sense the
+# world nor command it, and they only exist because one consumer
+# (JaegerAI) emits them.  Parked under /sys/ because the framework
+# contract is where they currently live, not because they belong here.
+# Evicting them is safe whenever JaegerAI's pinned jaeger-os is bumped.
+SYS_SKILL_XP_AWARDED = "/sys/skill/xp_awarded"
+SYS_SKILL_LEVEL_UP = "/sys/skill/level_up"
+SYS_SKILL_UNLOCKED = "/sys/skill/unlocked"
+SYS_SKILL_MASTERED = "/sys/skill/mastered"
 
 
 # ── common envelope ────────────────────────────────────────────────
@@ -150,7 +180,7 @@ class AudioInFrame(TopicMessage):
     """Raw mic samples from an audio_in node.  Binary payload —
     intended for MessagePack on the wire (msgspec encodes ``bytes``
     natively; JSON would need a base64 hop)."""
-    topic: str = SENSE_AUDIO_IN
+    topic: str = SENSE_MIC_PCM
     samples: bytes = b""  # float32 little-endian PCM
     sample_rate: int = 16000
     channels: int = 1
@@ -158,7 +188,7 @@ class AudioInFrame(TopicMessage):
 
 class Transcript(TopicMessage):
     """STT output for a finalized utterance."""
-    topic: str = SENSE_TRANSCRIPT
+    topic: str = SENSE_STT_TRANSCRIPT
     text: str = ""
     confidence: float = 0.0   # 0..1; 0.0 = unknown
     language: str = "en"
@@ -182,7 +212,7 @@ class UserSpeechStart(TopicMessage):
     realtime interruption/barge-in and arrives before Whisper finalizes
     a phrase; transcript is the later semantic user utterance.
     """
-    topic: str = SENSE_USER_SPEECH_START
+    topic: str = SENSE_STT_SPEECH_START
 
 
 class GateDecision(TopicMessage):
@@ -193,7 +223,7 @@ class GateDecision(TopicMessage):
     the STT stage — including ignored ones — so interfaces can
     render their voice-activity log (🤫 ignored / 🎙 accepted).
     Only ACCEPTED phrases also become a ``Transcript`` on
-    ``/sense/transcript`` and reach the brain.
+    ``/sense/stt/transcript`` and reach the brain.
 
     Reason values:
       ``llm_reply``   — LLM gate accepted as addressed to assistant
@@ -208,7 +238,7 @@ class GateDecision(TopicMessage):
     input pipeline.  This topic exists so the operator sees what
     the gate decided without the brain having to know voice exists.
     """
-    topic: str = SENSE_GATE_DECISION
+    topic: str = SYS_GATE_DECISION
     accepted: bool = False
     text: str = ""
     reason: str = ""
@@ -221,8 +251,8 @@ class CameraFrame(TopicMessage):
     Schema is intentionally lean: a camera node is a source, not
     an analyser.  No YOLO boxes, no scene descriptions, no
     detection metadata — those belong on a future
-    ``/sense/vision_analysis`` topic published by a downstream
-    inference node that consumes ``/sense/camera_frame``.
+    ``/sense/vision/analysis`` topic published by a downstream
+    inference node that consumes ``/sense/camera/image_raw``.
 
     Two source modes supported by the vision node (Track B.5):
         * USB camera (cv2.VideoCapture device index, local Mac)
@@ -234,7 +264,7 @@ class CameraFrame(TopicMessage):
     topic, same schema; only ``camera_id`` distinguishes sources
     when multiple cameras run at once.
     """
-    topic: str = SENSE_CAMERA_FRAME
+    topic: str = SENSE_CAMERA_IMAGE_RAW
     image_w: int = 0
     image_h: int = 0
     encoding: str = "jpeg"  # "jpeg" | "png" | "raw_bgr8" | "raw_rgb8"
@@ -245,7 +275,7 @@ class CameraFrame(TopicMessage):
 
 class TouchReading(TopicMessage):
     """Contact-sensor reading from skin / bumpers."""
-    topic: str = SENSE_TOUCH
+    topic: str = SENSE_TOUCH_EVENT
     sensor_id: str = ""
     in_contact: bool = False
     force_n: float = 0.0
@@ -253,7 +283,7 @@ class TouchReading(TopicMessage):
 
 class ProprioReading(TopicMessage):
     """Encoder + IMU state from JP01-MC01 (ESP32 motion controller)."""
-    topic: str = SENSE_PROPRIO
+    topic: str = SENSE_PROPRIO_STATE
     joints_rad: list[float] = msgspec.field(default_factory=list)
     joints_vel_rps: list[float] = msgspec.field(default_factory=list)
     imu_quat: list[float] = msgspec.field(default_factory=list)
@@ -267,7 +297,7 @@ class SpokenAck(TopicMessage):
     audio_out node finishes playing the synthesized clip.  The brain's
     text_to_speech tool waits on this (correlation_id-matched) before
     returning to the agent loop."""
-    topic: str = SENSE_SPOKEN
+    topic: str = ACT_SPEECH_SPOKEN
     ok: bool = False
     duration_s: float = 0.0
     reason: str | None = None  # populated when ok=False
@@ -288,7 +318,7 @@ class TtsChunk(TopicMessage):
     want decibels or raw samples should request a different topic
     (not yet defined).
     """
-    topic: str = SENSE_TTS_CHUNK
+    topic: str = ACT_SPEECH_CHUNK
     amplitude: float = 0.0          # 0.0..1.0
     is_final: bool = False          # True on the last chunk of an utterance
 
@@ -302,7 +332,7 @@ class TraceStep(TopicMessage):
     ``dur_s`` is the step's own duration; the terminal ``answer`` step
     carries the whole turn's wall time.  ``detail`` is a short (<=200
     char) input/output preview, never the full payload."""
-    topic: str = SENSE_TRACE_STEP
+    topic: str = SYS_TRACE_STEP
     turn_id: int = 0
     step_seq: int = 0
     kind: str = ""        # input | think | tool | answer
@@ -320,7 +350,7 @@ class SpeechCommand(TopicMessage):
     """Brain → tts: speak the given text.  Set ``correlation_id`` to
     match against the :class:`SpokenAck` reply (the tool-RPC
     pattern)."""
-    topic: str = ACT_SPEECH
+    topic: str = ACT_SPEECH_SAY
     text: str = ""
     voice: str = "af_heart"
     rate: float = 1.0  # 1.0 = normal speed
@@ -329,14 +359,10 @@ class SpeechCommand(TopicMessage):
 class AudioOutFrame(TopicMessage):
     """Synthesized audio frames bound for the speaker.  Binary
     payload; published by the tts node, consumed by audio_out."""
-    topic: str = ACT_AUDIO_OUT
+    topic: str = ACT_SPEAKER_PCM
     samples: bytes = b""  # float32 little-endian PCM
     sample_rate: int = 24000
     channels: int = 1
-
-
-ACT_ESTOP = "/act/estop"
-SENSE_NODE_HEALTH = "/sense/node_health"
 
 
 class EStop(TopicMessage):
@@ -347,7 +373,7 @@ class EStop(TopicMessage):
     receipt, and motion capabilities refuse while latched. Release
     (``engaged=False``) is an explicit operator action — the framework
     never auto-releases."""
-    topic: str = ACT_ESTOP
+    topic: str = ACT_ESTOP_TRIGGER
     engaged: bool = True
     reason: str = ""
     source: str = ""   # "operator" / "agent" / "button" / "supervisor"
@@ -383,7 +409,7 @@ class NodeHealth(TopicMessage):
     out to be the right home: any node can be asked whether it is
     keeping up, without each one inventing its own answer.
     """
-    topic: str = SENSE_NODE_HEALTH
+    topic: str = SYS_NODE_HEALTH
     node: str = ""
     state: str = ""
     level: str = HEALTH_OK
@@ -417,7 +443,7 @@ class NodeMeta(TopicMessage):
     so it fills in as the node runs rather than being complete at
     startup.
     """
-    topic: str = SENSE_NODE_META
+    topic: str = SYS_NODE_META
     node: str = ""
     node_class: str = ""       # implementing class, for "which module is this?"
     state: str = ""            # NodeState at announcement time
@@ -436,7 +462,7 @@ class MotionCommand(TopicMessage):
         * waypoint — set ``use_waypoint=True`` and ``target_xy`` to
           [x, y] in metres (frame TBD by motor_ctrl).
     """
-    topic: str = ACT_MOTION
+    topic: str = ACT_MOTOR_COMMAND
     linear_x_mps: float = 0.0
     linear_y_mps: float = 0.0
     angular_z_rps: float = 0.0
@@ -470,66 +496,48 @@ class LightCommand(TopicMessage):
     playback shape; "solid" holds the colour, "pulse"/"rainbow"
     animate, "off" blanks the strip.  ``duration_ms=0`` means hold
     until the next command."""
-    topic: str = ACT_LIGHT
+    topic: str = ACT_LIGHT_SET
     strip_id: str = "default"
     rgb: list[int] = msgspec.field(default_factory=lambda: [0, 0, 0])
     pattern: str = "solid"  # "solid" | "pulse" | "rainbow" | "off"
     duration_ms: int = 0
 
 
-# ── 0.5 animation / timeline / skill-tree ──────────────────────────
+# ── display / timeline / skill-tree ────────────────────────────────
+#
+# One set of messages, not two.  Until 0.9 there was an "animation"
+# set and a "media" set carrying nearly identical fields, kept apart so
+# a renderer could subscribe to the face without also receiving
+# arbitrary media playback.  The instance segment does that now —
+# /act/display/face0/ and /act/display/media0/ are different prefixes —
+# so the duplication bought nothing and cost a second decoder path.
 
-class AnimationCommand(TopicMessage):
-    """Brain → animation_node: play an animation clip.
+class DisplayCommand(TopicMessage):
+    """Brain / Studio → a display: play this asset.
 
-    The ``adapter`` field names which Mochi-vendored adapter handles
-    rendering (image/bitmap/sprite/gif/video/math).  ``asset_path``
-    is relative to the active instance's ``avatar/`` directory.
-    ``params`` carries adapter-specific options (fit_mode, loop,
-    speed, etc.).  ``duration_ms=0`` means play to natural end
-    (image: hold; gif: one loop pass; video: full duration).
+    ``adapter`` names the decoder (image/bitmap/sprite/gif/video/math),
+    or ``"auto"`` — the default — to pick it from the file extension.
+    Auto is the default because the alternative footgun is silent: name
+    a concrete decoder and a ``.gif`` handed to the image adapter shows
+    one motionless frame with no error anywhere.
 
-    Mochi parity: ImageHandler, GifHandler, etc.  See
-    dev/docs/library_review/mochi_demo.md for the vendoring map."""
-    topic: str = ACT_ANIMATION
-    adapter: str = "image"
+    ``asset_path`` resolves against the active instance's asset
+    directory.  ``params`` carries adapter-specific options (fit_mode,
+    loop, speed, ...).  ``duration_ms=0`` means play to natural end —
+    an image holds, a gif runs one pass, a video plays out.
+
+    A new command preempts whatever is playing.
+    """
+    topic: str = ACT_DISPLAY_PLAY
+    adapter: str = "auto"
     asset_path: str = ""
     duration_ms: int = 0
     params: dict = msgspec.field(default_factory=dict)
 
 
-class AnimationStop(TopicMessage):
-    """Stop the currently playing animation; revert to idle/default."""
-    topic: str = ACT_ANIMATION_STOP
-
-
-class MediaCommand(TopicMessage):
-    """Brain / Studio → media_node: play a file (image / gif / video).  The
-    node decodes it to RGBA frames streamed as ``MediaFrame``.  ``loop``
-    repeats gif/video; an image is a single held frame.  A new command
-    preempts the current clip."""
-    topic: str = ACT_MEDIA
-    path: str = ""
-    loop: bool = True
-
-
-class MediaFrame(TopicMessage):
-    """media_node → renderer: one RGBA8 frame (``width*height*4`` bytes).
-    The floating media player subscribes in-process; the same frame rides
-    the ZMQ bus over TCP to a device node (e.g. a Jetson)."""
-    topic: str = SENSE_MEDIA_FRAME
-    data: bytes = b""
-    width: int = 0
-    height: int = 0
-
-
-class MediaState(TopicMessage):
-    """media_node → surfaces: playback state for the current clip."""
-    topic: str = SENSE_MEDIA_STATE
-    path: str = ""
-    kind: str = ""
-    playing: bool = False
-    reason: str = "interrupted"
+class DisplayStop(TopicMessage):
+    """Stop what is playing; revert to idle/default."""
+    topic: str = ACT_DISPLAY_STOP
 
 
 @dataclass
@@ -545,7 +553,7 @@ class FrameBuffer:
     warns about.
 
     Not a :class:`TopicMessage`: this is the buffer an adapter hands the
-    node.  :class:`AnimationFrame` is its on-bus form.
+    node.  :class:`DisplayFrame` is its on-bus form.
     """
 
     width: int
@@ -555,21 +563,27 @@ class FrameBuffer:
     is_final: bool = False  # last frame of a one-shot clip
 
 
-class AnimationFrame(TopicMessage):
-    """animation node → renderers: one RGBA8 frame.
+class DisplayFrame(TopicMessage):
+    """A display node → renderers: one RGBA8 frame, ``width*height*4``
+    bytes, row-major.  The on-bus form of :class:`FrameBuffer`.
 
-    Distinct from :class:`MediaFrame` so a renderer can subscribe to the
-    FACE without also receiving arbitrary media playback, and carries
-    what ``MediaFrame`` cannot: ``duration_ms`` (how long this frame
-    should stay visible) and ``is_final`` (the clip just ended).
+    ``duration_ms`` and ``is_final`` are what make this more than a
+    pixel dump.  A decoder genuinely knows both — a GIF's inter-frame
+    delays vary within one file — and without them a subscriber has to
+    guess a frame rate and infer clip ends from a separate topic with
+    no ordering guarantee.  The envelope's inherited ``seq`` lets a
+    consumer detect drops.
 
-    Those two fields are why this topic exists.  A decoder genuinely
-    knows them — a GIF's inter-frame delays vary within one file — and
-    without them a subscriber has to guess a frame rate and infer clip
-    ends from a separate topic with no ordering guarantee.  The
-    envelope's inherited ``seq`` lets a consumer detect drops.
+    SIZE MATTERS HERE.  At 64x64 this is 16 KB and riding the bus is
+    free; at 4K it is 33 MB, and 30 fps of that is ~1 GB/s — fine
+    in-process (the object is passed by reference, never copied) and
+    hopeless over any link.  A display that can render for itself
+    should subscribe to :data:`ACT_DISPLAY_PLAY` and never to this
+    topic, so the broker never forwards the pixels at all.  Frames on
+    the bus are for sinks that CANNOT render: an LED matrix, JP01's
+    AVC01.
     """
-    topic: str = SENSE_ANIMATION_FRAME
+    topic: str = ACT_DISPLAY_FRAME
     data: bytes = b""
     width: int = 0
     height: int = 0
@@ -577,7 +591,7 @@ class AnimationFrame(TopicMessage):
     is_final: bool = False
 
 
-class AnimationStats(TopicMessage):
+class DisplayStats(TopicMessage):
     """animation node → operator surfaces: render telemetry.
 
     Separate from the frame topic on purpose: a host monitoring a face's
@@ -589,7 +603,7 @@ class AnimationStats(TopicMessage):
     constrained hardware — an engine can render far faster than a wire
     can carry, and the gap is invisible without this.
     """
-    topic: str = SENSE_ANIMATION_STATS
+    topic: str = ACT_DISPLAY_STATS
     adapter: str = ""          # adapter currently bound ("gif", "math", ...)
     asset_path: str = ""       # what is playing, "" when idle
     width: int = 0
@@ -613,27 +627,32 @@ class TimelineCommand(TopicMessage):
     its events.
 
     See dev/docs/avatar/0.5.0_timeline_schema.md for the schema."""
-    topic: str = ACT_TIMELINE
+    topic: str = ACT_TIMELINE_RUN
     name: str = ""                # named timeline from instance dir; "" → inline
     timeline_json: str = ""       # serialised when inline
     loop: bool = False
 
 
-class AnimationState(TopicMessage):
-    """Animation node → bus: current state for the operator / UI /
-    visualisation to observe."""
-    topic: str = SENSE_ANIMATION_STATE
+class DisplayState(TopicMessage):
+    """A display → surfaces: what it is playing and how far in.
+
+    Feedback lives under the same prefix as the command on purpose:
+    subscribing to ``/act/display/face0/`` shows that device's whole
+    conversation, request and response together.
+    """
+    topic: str = ACT_DISPLAY_STATE
     adapter: str = ""
     asset_path: str = ""
     state: str = "idle"           # "idle" | "playing" | "stopping"
     progress: float = 0.0         # 0..1 within current asset
     elapsed_ms: int = 0
+    reason: str = ""              # why it stopped, when it did
 
 
 class TimelineProgress(TopicMessage):
     """Animation node / timeline runner → bus: timeline scheduling
     progress.  Lets the brain know when scripted sequences finish."""
-    topic: str = SENSE_TIMELINE_PROGRESS
+    topic: str = ACT_TIMELINE_PROGRESS
     timeline_name: str = ""
     state: str = "running"        # "running" | "complete" | "interrupted"
     elapsed_ms: int = 0
@@ -647,7 +666,7 @@ class XpAwarded(TopicMessage):
     eventual visualisation surfaces.
 
     See dev/docs/skills/SKILL_TREE.md for the XP-progression contract."""
-    topic: str = SENSE_XP_AWARDED
+    topic: str = SYS_SKILL_XP_AWARDED
     skill_id: str = ""
     amount: int = 0
     reason: str = ""
@@ -657,7 +676,7 @@ class XpAwarded(TopicMessage):
 class SkillLevelUp(TopicMessage):
     """Skill-tree level-up event.  Fired by the registry when a skill
     crosses its xp_to_next_level threshold."""
-    topic: str = SENSE_SKILL_LEVEL_UP
+    topic: str = SYS_SKILL_LEVEL_UP
     skill_id: str = ""
     new_level: int = 0
 
@@ -666,51 +685,60 @@ class SkillUnlocked(TopicMessage):
     """Skill-tree unlock event.  Fired when a skill's prerequisites
     are all satisfied, transitioning it from ``locked`` →
     ``available``."""
-    topic: str = SENSE_SKILL_UNLOCKED
+    topic: str = SYS_SKILL_UNLOCKED
     skill_id: str = ""
 
 
 class SkillMastered(TopicMessage):
     """Skill-tree mastery event.  Fired when XP crosses xp_to_mastery."""
-    topic: str = SENSE_SKILL_MASTERED
+    topic: str = SYS_SKILL_MASTERED
     skill_id: str = ""
 
 
 # ── registry + lookup ─────────────────────────────────────────────
 
 TOPIC_TO_CLASS: dict[str, type[TopicMessage]] = {
-    SENSE_AUDIO_IN: AudioInFrame,
-    SENSE_TRANSCRIPT: Transcript,
-    SENSE_USER_SPEECH_START: UserSpeechStart,
-    SENSE_GATE_DECISION: GateDecision,
-    SENSE_CAMERA_FRAME: CameraFrame,
-    SENSE_TOUCH: TouchReading,
-    SENSE_PROPRIO: ProprioReading,
-    SENSE_SPOKEN: SpokenAck,
-    SENSE_ANIMATION_STATE: AnimationState,
-    SENSE_TIMELINE_PROGRESS: TimelineProgress,
-    SENSE_XP_AWARDED: XpAwarded,
-    SENSE_SKILL_LEVEL_UP: SkillLevelUp,
-    SENSE_SKILL_UNLOCKED: SkillUnlocked,
-    SENSE_SKILL_MASTERED: SkillMastered,
-    ACT_SPEECH: SpeechCommand,
-    ACT_AUDIO_OUT: AudioOutFrame,
-    ACT_MOTION: MotionCommand,
-    ACT_LIGHT: LightCommand,
-    ACT_ANIMATION: AnimationCommand,
-    ACT_ANIMATION_STOP: AnimationStop,
-    ACT_TIMELINE: TimelineCommand,
+    # /sense/ — input devices
+    SENSE_CAMERA_IMAGE_RAW: CameraFrame,
+    SENSE_MIC_PCM: AudioInFrame,
+    SENSE_TOUCH_EVENT: TouchReading,
+    SENSE_PROPRIO_STATE: ProprioReading,
+    SENSE_STT_TRANSCRIPT: Transcript,
+    SENSE_STT_SPEECH_START: UserSpeechStart,
+    # /act/ — output devices
+    ACT_DISPLAY_PLAY: DisplayCommand,
+    ACT_DISPLAY_STOP: DisplayStop,
+    ACT_DISPLAY_FRAME: DisplayFrame,
+    ACT_DISPLAY_STATE: DisplayState,
+    ACT_DISPLAY_STATS: DisplayStats,
+    ACT_SPEECH_SAY: SpeechCommand,
     ACT_SPEECH_STOP: SpeechStop,
-    ACT_ESTOP: EStop,
-    SENSE_NODE_HEALTH: NodeHealth,
-    SENSE_TRACE_STEP: TraceStep,
-    ACT_MEDIA: MediaCommand,
-    SENSE_MEDIA_FRAME: MediaFrame,
-    SENSE_MEDIA_STATE: MediaState,
-    SENSE_ANIMATION_FRAME: AnimationFrame,
-    SENSE_ANIMATION_STATS: AnimationStats,
-    SENSE_NODE_META: NodeMeta,
+    ACT_SPEECH_SPOKEN: SpokenAck,
+    ACT_SPEECH_CHUNK: TtsChunk,
+    ACT_SPEAKER_PCM: AudioOutFrame,
+    ACT_MOTOR_COMMAND: MotionCommand,
+    ACT_LIGHT_SET: LightCommand,
+    ACT_ESTOP_TRIGGER: EStop,
+    ACT_TIMELINE_RUN: TimelineCommand,
+    ACT_TIMELINE_PROGRESS: TimelineProgress,
+    # /sys/ — framework traffic
+    SYS_NODE_HEALTH: NodeHealth,
+    SYS_NODE_META: NodeMeta,
+    SYS_TRACE_STEP: TraceStep,
+    SYS_GATE_DECISION: GateDecision,
+    SYS_SKILL_XP_AWARDED: XpAwarded,
+    SYS_SKILL_LEVEL_UP: SkillLevelUp,
+    SYS_SKILL_UNLOCKED: SkillUnlocked,
+    SYS_SKILL_MASTERED: SkillMastered,
 }
+
+#: Declared but deliberately unregistered — a name reserved for a
+#: message that does not exist yet.  Anything NOT listed here and not in
+#: the registry is an unregistered topic, which decodes to a KeyError
+#: at runtime; ``test_topics.py`` fails the build over it.
+RESERVED_TOPICS: frozenset[str] = frozenset({
+    SENSE_VISION_ANALYSIS,      # inference output; no producer yet
+})
 
 ALL_TOPICS: tuple[str, ...] = tuple(TOPIC_TO_CLASS.keys())
 
@@ -722,9 +750,9 @@ def class_for_topic(topic: str) -> type[TopicMessage]:
     registers a canonical path (no instance), and a live topic finds it
     by dropping its instance segment.
 
-        /sensor/camera/image_raw        <- registered, once
-        /sensor/camera/cam0/image_raw   <- resolves to the same class
-        /sensor/camera/cam1/image_raw   <- and so does this
+        /sense/camera/image_raw        <- registered, once
+        /sense/camera/cam0/image_raw   <- resolves to the same class
+        /sense/camera/cam1/image_raw   <- and so does this
 
     That is what lets an instance id be runtime data the contract has
     never seen, which is the whole reason a hierarchy is usable.
@@ -744,19 +772,36 @@ def class_for_topic(topic: str) -> type[TopicMessage]:
 
 
 __all__ = [
-    # Constants
-    "SENSE_AUDIO_IN", "SENSE_TRANSCRIPT", "SENSE_USER_SPEECH_START",
-    "SENSE_CAMERA_FRAME", "SENSE_VISION", "SENSE_VISION_ANALYSIS",
-    "SENSE_TOUCH", "SENSE_PROPRIO", "SENSE_SPOKEN",
-    "ACT_SPEECH", "ACT_AUDIO_OUT", "ACT_MOTION", "ACT_LIGHT",
-    "ACT_SPEECH_STOP", "ACT_ESTOP", "SENSE_NODE_HEALTH",
-    "ALL_TOPICS",
+    # Constants — /sense/
+    "SENSE_CAMERA_IMAGE_RAW", "SENSE_MIC_PCM", "SENSE_TOUCH_EVENT",
+    "SENSE_PROPRIO_STATE", "SENSE_STT_TRANSCRIPT", "SENSE_STT_SPEECH_START",
+    "SENSE_VISION_ANALYSIS",
+    # Constants — /act/
+    "ACT_DISPLAY_PLAY", "ACT_DISPLAY_STOP", "ACT_DISPLAY_FRAME",
+    "ACT_DISPLAY_STATE", "ACT_DISPLAY_STATS",
+    "ACT_SPEECH_SAY", "ACT_SPEECH_STOP", "ACT_SPEECH_SPOKEN",
+    "ACT_SPEECH_CHUNK", "ACT_SPEAKER_PCM",
+    "ACT_MOTOR_COMMAND", "ACT_LIGHT_SET", "ACT_ESTOP_TRIGGER",
+    "ACT_TIMELINE_RUN", "ACT_TIMELINE_PROGRESS",
+    # Constants — /sys/
+    "SYS_NODE_HEALTH", "SYS_NODE_META", "SYS_TRACE_STEP", "SYS_GATE_DECISION",
+    "SYS_SKILL_XP_AWARDED", "SYS_SKILL_LEVEL_UP", "SYS_SKILL_UNLOCKED",
+    "SYS_SKILL_MASTERED",
+    # Health severity
+    "HEALTH_OK", "HEALTH_WARN", "HEALTH_ERROR", "HEALTH_STALE",
+    "HEALTH_LEVELS",
     # Envelope + concrete types
-    "TopicMessage",
+    "TopicMessage", "FrameBuffer",
     "AudioInFrame", "Transcript", "UserSpeechStart", "CameraFrame",
-    "TouchReading", "ProprioReading", "SpokenAck",
-    "SpeechCommand", "AudioOutFrame", "MotionCommand", "LightCommand",
-    "SpeechStop", "EStop", "NodeHealth",
+    "TouchReading", "ProprioReading", "SpokenAck", "TtsChunk", "TraceStep",
+    "GateDecision",
+    "DisplayCommand", "DisplayStop", "DisplayFrame", "DisplayState",
+    "DisplayStats",
+    "SpeechCommand", "SpeechStop", "AudioOutFrame", "MotionCommand",
+    "LightCommand", "EStop",
+    "TimelineCommand", "TimelineProgress",
+    "NodeHealth", "NodeMeta",
+    "XpAwarded", "SkillLevelUp", "SkillUnlocked", "SkillMastered",
     # Registry
-    "TOPIC_TO_CLASS", "class_for_topic",
+    "TOPIC_TO_CLASS", "RESERVED_TOPICS", "ALL_TOPICS", "class_for_topic",
 ]

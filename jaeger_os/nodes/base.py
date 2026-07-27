@@ -17,7 +17,7 @@ A Node is a long-lived unit of work with a four-phase lifecycle:
             facing health surface.
 
 Liveness heartbeat (0.8 U3): every node publishes ``topics.NodeHealth``
-on ``/sense/node_health`` from inside :meth:`run`'s own loop, throttled
+on ``/sys/node/health`` from inside :meth:`run`'s own loop, throttled
 to at most ~1/s regardless of ``tick_interval_s`` — best-effort, never
 raises, never blocks the tick cadence.  ``app.health.HealthCache``
 subscribes there so the chassis supervisor's ``diagnose()``/``ls()``
@@ -83,7 +83,7 @@ class Node(abc.ABC):
 
         class EchoNode(Node):
             def setup(self):
-                self.bus.subscribe(topics.SENSE_TRANSCRIPT, self._on_transcript)
+                self.bus.subscribe(topics.SENSE_STT_TRANSCRIPT, self._on_transcript)
 
             def _on_transcript(self, msg):
                 self.bus.publish(topics.SpeechCommand(
@@ -237,7 +237,7 @@ class Node(abc.ABC):
             # setup() so it works for every node without subclass
             # cooperation.
             try:
-                self.subscribe(topics.SENSE_NODE_META, self._on_meta_request)
+                self.subscribe(topics.SYS_NODE_META, self._on_meta_request)
             except Exception:  # noqa: BLE001
                 pass
             self.announce()
@@ -316,7 +316,7 @@ class Node(abc.ABC):
         self.announce()
 
     def announce(self) -> None:
-        """Publish this node's catalog entry on ``/sense/node_meta``.
+        """Publish this node's catalog entry on ``/sys/node/meta``.
 
         Called automatically on reaching RUNNING. Call it again after
         subscribing late, or in response to a catalog request, so a
@@ -334,7 +334,7 @@ class Node(abc.ABC):
                 # to it for re-announce requests, so reporting it tells
                 # a reader nothing and buries the node's real inputs.
                 subscribes=sorted(
-                    s for s in self._subscribed if s != topics.SENSE_NODE_META),
+                    s for s in self._subscribed if s != topics.SYS_NODE_META),
                 publishes=sorted(t for t in self._published if t),
                 pid=os.getpid(),
                 started_at_ns=self._t_started_ns or 0,

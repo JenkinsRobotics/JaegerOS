@@ -14,7 +14,7 @@ JROS philosophy on vision (operator-locked 2026-06-06):
   hardware.  The library doesn't ship JP01-only code paths.
 * No inference (YOLO, Moondream, etc.) lives in this package.
   Inference is a SEPARATE downstream node that subscribes to
-  ``/sense/camera_frame`` and publishes ``/sense/vision_analysis``.
+  ``/sense/camera/image_raw`` and publishes ``/sense/vision/analysis``.
   This
   package is the eyes; the brain (or future inference nodes) is
   what interprets what those eyes see.

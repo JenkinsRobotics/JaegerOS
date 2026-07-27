@@ -8,7 +8,7 @@ along in 33 ms and it is more current anyway. A dropped e-stop is a
 robot that does not stop.
 
 Policy is CONTRACT-tier because it is a property of the topic, not of
-whoever happens to subscribe. Two consumers of ``/act/estop`` must not
+whoever happens to subscribe. Two consumers of ``/act/estop/trigger`` must not
 be able to disagree about whether it may be dropped.
 
 Deliberately small: ``depth`` and ``reliability``. ROS's full QoS also
@@ -90,16 +90,16 @@ def _install_defaults() -> None:
     from jaeger_os.contract import topics as t
 
     # Safety and control — a lost one is not a lost update.
-    for topic in (t.ACT_ESTOP, t.ACT_SPEECH_STOP, t.ACT_ANIMATION_STOP):
+    for topic in (t.ACT_ESTOP_TRIGGER, t.ACT_SPEECH_STOP, t.ACT_DISPLAY_STOP):
         _register(topic, Qos(depth=256, reliability=RELIABLE))
 
     # Frames — newest wins, always.
-    for topic in (t.SENSE_ANIMATION_FRAME, t.SENSE_MEDIA_FRAME,
-                  t.SENSE_CAMERA_FRAME):
+    for topic in (t.ACT_DISPLAY_FRAME, t.ACT_DISPLAY_FRAME,
+                  t.SENSE_CAMERA_IMAGE_RAW):
         _register(topic, Qos(depth=2))
 
     # Audio is a stream: a little buffering is normal, a lot is drift.
-    for topic in (t.SENSE_AUDIO_IN, t.ACT_AUDIO_OUT):
+    for topic in (t.SENSE_MIC_PCM, t.ACT_SPEAKER_PCM):
         _register(topic, Qos(depth=16))
 
 

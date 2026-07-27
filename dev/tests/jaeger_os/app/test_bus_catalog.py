@@ -23,17 +23,17 @@ from jaeger_os.transport import InProcBus, topics
 
 class _Face(Node):
     def setup(self):
-        self.subscribe(topics.ACT_ANIMATION, lambda m: None)
+        self.subscribe(topics.ACT_DISPLAY_PLAY, lambda m: None)
 
     def tick(self):
-        self.publish(topics.AnimationState(
+        self.publish(topics.DisplayState(
             state="idle", progress=1.0, elapsed_ms=0))
         time.sleep(0.02)
 
 
 class _Renderer(Node):
     def setup(self):
-        self.subscribe(topics.SENSE_ANIMATION_STATE, lambda m: None)
+        self.subscribe(topics.ACT_DISPLAY_STATE, lambda m: None)
 
     def tick(self):
         time.sleep(0.02)
@@ -95,7 +95,7 @@ def test_subscriptions_are_observed_not_declared(bus, running):
     catalog = BusCatalog(bus).attach()
     catalog.request_announce()
     assert _settle(catalog, 2)
-    assert topics.ACT_ANIMATION in catalog.nodes()["animation"].subscribes
+    assert topics.ACT_DISPLAY_PLAY in catalog.nodes()["animation"].subscribes
 
 
 def test_publishes_are_observed_too(bus, running):
@@ -103,7 +103,7 @@ def test_publishes_are_observed_too(bus, running):
     time.sleep(0.3)          # let the node publish at least once
     catalog.request_announce()
     assert _settle(catalog, 2)
-    assert topics.SENSE_ANIMATION_STATE in catalog.nodes()["animation"].publishes
+    assert topics.ACT_DISPLAY_STATE in catalog.nodes()["animation"].publishes
 
 
 def test_the_meta_topic_is_not_reported_as_an_input(bus, running):
@@ -113,7 +113,7 @@ def test_the_meta_topic_is_not_reported_as_an_input(bus, running):
     catalog.request_announce()
     assert _settle(catalog, 2)
     for meta in catalog.nodes().values():
-        assert topics.SENSE_NODE_META not in meta.subscribes
+        assert topics.SYS_NODE_META not in meta.subscribes
 
 
 # ── the graph view ───────────────────────────────────────────────
@@ -124,7 +124,7 @@ def test_topics_maps_producers_to_consumers(bus, running):
     catalog.request_announce()
     assert _settle(catalog, 2)
     graph = catalog.topics()
-    entry = graph[topics.SENSE_ANIMATION_STATE]
+    entry = graph[topics.ACT_DISPLAY_STATE]
     assert entry["publishers"] == ["animation"]
     assert entry["subscribers"] == ["window"]
 
@@ -136,7 +136,7 @@ def test_orphan_topics_finds_a_topic_nobody_feeds(bus, running):
     catalog.request_announce()
     assert _settle(catalog, 2)
     orphans = catalog.orphan_topics()
-    assert topics.ACT_ANIMATION in orphans["subscribed_but_unfed"]
+    assert topics.ACT_DISPLAY_PLAY in orphans["subscribed_but_unfed"]
 
 
 def test_describe_is_readable(bus, running):

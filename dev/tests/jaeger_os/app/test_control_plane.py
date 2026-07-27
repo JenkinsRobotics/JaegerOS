@@ -32,10 +32,10 @@ pytestmark = pytest.mark.integration
 class _Face(Node):
     def setup(self):
         self.received = []
-        self.subscribe(topics.ACT_ANIMATION, self.received.append)
+        self.subscribe(topics.ACT_DISPLAY_PLAY, self.received.append)
 
     def tick(self):
-        self.publish(topics.AnimationState(
+        self.publish(topics.DisplayState(
             state="idle", progress=1.0, elapsed_ms=0))
         time.sleep(0.02)
 
@@ -136,7 +136,7 @@ def test_topics_and_orphans_are_queryable(system):
 def test_publish_delivers_a_command_from_outside_the_process(system):
     """The whole point: an external tool tells a node to do something."""
     reply = system["client"].request(
-        "publish", topic=topics.ACT_ANIMATION,
+        "publish", topic=topics.ACT_DISPLAY_PLAY,
         payload={"adapter": "gif", "asset_path": "x.gif"})
     assert reply["ok"], reply
     deadline = time.monotonic() + 3.0
@@ -150,9 +150,9 @@ def test_publish_validates_against_the_contract(system):
     """A typo is refused here rather than becoming a malformed message
     some node has to defend against."""
     reply = system["client"].request(
-        "publish", topic=topics.ACT_ANIMATION, payload={"nope": 1})
+        "publish", topic=topics.ACT_DISPLAY_PLAY, payload={"nope": 1})
     assert not reply["ok"]
-    assert "AnimationCommand" in reply["error"]
+    assert "DisplayCommand" in reply["error"]
 
 
 def test_publish_refuses_a_topic_outside_the_contract(system):

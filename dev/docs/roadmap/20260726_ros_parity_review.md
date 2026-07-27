@@ -45,11 +45,11 @@ biggest ergonomics gap versus ROS.
 **Gap 1c — no remapping or namespaces.** ROS's most-used composition
 feature. Two instances of the same node are made distinct by remapping
 their topics at launch. JaegerOS has none: two animation nodes both
-publish `/sense/animation_frame`, and a subscriber must receive *both*
+publish `/act/display/frame`, and a subscriber must receive *both*
 and discard by `node_id`. It works, and it wastes the full cost of every
 frame it throws away. This directly blocks the documented two-display
 case (a unit with a face and a status panel). *Fix:* per-node
-`remap = { "/sense/animation_frame" = "/sense/face_frame" }` in the
+`remap = { "/act/display/frame" = "/sense/face_frame" }` in the
 manifest, applied at subscribe/publish time.
 
 ## 2. Node owns its own health — *partial*
@@ -74,7 +74,7 @@ no single answer. *Fix:* a supervisor-side aggregator publishing
 an opaque dict a supervisor may forward. Anything a *host* wants to
 monitor continuously — framerate, drops, decode time — has nowhere to go.
 JaegerAnimation hit this immediately and the fix was
-`/sense/animation_stats`, a module-owned telemetry topic separate from
+`/act/display/stats`, a module-owned telemetry topic separate from
 its pixel stream. **That pattern should be the convention:** a module
 publishes its own telemetry topic; health stays liveness.
 
@@ -87,8 +87,8 @@ topic.** `InProcBus` runs all subscribers on a single delivery thread.
 Its own docstring is honest about it: *"a blocking subscriber will
 back-pressure the entire Bus."*
 
-Measured: a subscriber taking 50 ms on `/sense/animation_state` delayed
-an **unrelated** message on `/sense/spoken` by **541 ms**.
+Measured: a subscriber taking 50 ms on `/act/display/state` delayed
+an **unrelated** message on `/act/speech/spoken` by **541 ms**.
 
 That is not a corner case. It means one slow renderer stalls e-stop
 delivery. ROS 2 solves it with executors and callback groups —
@@ -190,8 +190,8 @@ documents the pattern:
 
 | Module | topics | tools | config |
 |---|---|---|---|
-| `kokoro_tts` | `/act/speech`, `/act/speech_stop` → `/sense/spoken`, `/sense/tts_chunk` | `text_to_speech` | `kokoro_tts` |
-| `whisper_stt` | → `/sense/transcript`, `/sense/user_speech_start` | `listen` | `whisper_stt` |
+| `kokoro_tts` | `/act/speech`, `/act/speech/stop` → `/act/speech/spoken`, `/act/speech/chunk` | `text_to_speech` | `kokoro_tts` |
+| `whisper_stt` | → `/sense/stt/transcript`, `/sense/stt/speech_start` | `listen` | `whisper_stt` |
 
 JaegerAnimation shipped with `tools: []` and no `config:`, which broke a
 convention that already existed rather than exposing a gap in it. The
@@ -204,7 +204,7 @@ table). Only the second belongs to the consumer. Corrected in the module.
 The one genuinely new part is **telemetry**: neither sibling publishes a
 stats topic, because neither is a continuous-rate producer. An engine
 emitting 30 frames/second needs a way to report whether it is keeping up,
-and `/sense/animation_stats` is the first instance. Worth generalizing
+and `/act/display/stats` is the first instance. Worth generalizing
 into the convention as modules get rate-sensitive, not before.
 
 ---
@@ -224,7 +224,7 @@ review lists as gaps, and shipped them cheaply:
   It cost ~10 lines because every node already knows its own topics.
 - **Telemetry in the node BASE** (gap 2c). `fps_target`, `memory_mb`,
   `tx_rate_mbps`, `sequence` — every node, automatically. JaegerAnimation
-  hand-built `/sense/animation_stats` for one module; the base class is
+  hand-built `/act/display/stats` for one module; the base class is
   the right home, and it generalizes to every rate-producing node.
 - **Schema-versioned health/meta payloads** (gap 2a's neighbour), so a
   consumer can refuse a payload it does not understand.
@@ -275,7 +275,7 @@ else. Publishing under a remapped name therefore breaks decoding —
 verified:
 
 ```
-decode under its real topic : AnimationFrame
+decode under its real topic : DisplayFrame
 decode under a remapped name: KeyError: '/sense/face_matrix_frame'
 ```
 
