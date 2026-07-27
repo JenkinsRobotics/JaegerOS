@@ -140,12 +140,15 @@ def test_frames_are_sequenced_so_a_consumer_can_detect_drops(bus):
 # ── playback ─────────────────────────────────────────────────────
 
 def test_speaker_frames_reach_the_output_stream(bus):
+    """Published at the playback rate, so nothing is resampled and the
+    samples must arrive bit-exact."""
     node = _node(bus, capture=False)
     t = _run(node)
     try:
         tone = np.full(240, 0.4, dtype=np.float32)
         bus.publish(topics.AudioOutFrame(
-            samples=tone.tobytes(), sample_rate=node._sample_rate, channels=1))
+            samples=tone.tobytes(), sample_rate=node._playback_rate,
+            channels=1))
         assert _wait(lambda: node._out_pending)
 
         out = np.zeros((240, 1), dtype=np.float32)
@@ -154,6 +157,35 @@ def test_speaker_frames_reach_the_output_stream(bus):
     finally:
         node.stop()
         t.join(timeout=2)
+
+
+def test_a_producer_at_another_rate_is_resampled_not_repitched(bus):
+    """Capture is 16 kHz (Whisper + AEC); playback is 24 kHz (Kokoro and
+    the chimes both synthesise there). A producer declares its own rate
+    and the driver converts — play 16 kHz audio through a 24 kHz stream
+    untouched and it comes out a third too fast, and chipmunked."""
+    node = _node(bus, capture=False)
+    half_second = np.zeros(8000, dtype=np.float32)   # 0.5 s @ 16 kHz
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=half_second.tobytes(), sample_rate=16000))
+    queued = node._out_pending[0]
+    expected = int(round(8000 * node._playback_rate / 16000))
+    assert abs(queued.size - expected) <= 2, (
+        f"0.5s at 16kHz became {queued.size / node._playback_rate:.3f}s "
+        f"at {node._playback_rate}Hz — wrong duration means wrong pitch")
+
+
+def test_the_echo_reference_is_kept_at_the_capture_rate(bus):
+    """The reference is subtracted from mic frames, so it has to live in
+    the MIC's time base, not the speaker's. Getting this wrong does not
+    raise — it just cancels nothing, which is a bug you chase by ear."""
+    node = _node(bus, aec=_SubtractingAEC())
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=np.zeros(2400, dtype=np.float32).tobytes(),
+        sample_rate=24000))                       # 0.1 s of playback
+    popped = node.reference.pop_frame(1600)       # 0.1 s at capture rate
+    assert popped.size == 1600
+    assert np.count_nonzero(popped) == 0
 
 
 def test_playback_underrun_is_silence_not_a_crash(bus):
@@ -214,10 +246,13 @@ def test_playback_feeds_the_echo_reference(bus):
     bus.subscribe(topics.SENSE_MIC_PCM, got.append)
     t = _run(node)
     try:
-        # The AI starts speaking...
+        # The AI starts speaking. Published at the CAPTURE rate so the
+        # reference is 1:1 and the assertion below is about the seam,
+        # not about resampler fidelity.
         node._on_speaker_frame(topics.AudioOutFrame(
             samples=np.full(node._frame_samples, 0.5,
-                            dtype=np.float32).tobytes()))
+                            dtype=np.float32).tobytes(),
+            sample_rate=node._sample_rate))
         # ...and the mic hears exactly that, echoed back.
         _capture(node, value=0.5)
         assert _wait(lambda: got)
@@ -314,7 +349,7 @@ def test_health_reports_the_audio_path(bus):
     try:
         h = node.health()
         assert h["capture"] is True and h["playback"] is True
-        assert h["sample_rate"] == node._sample_rate
+        assert h["capture_rate"] == node._sample_rate
         assert "frames_captured" in h and "underruns" in h
     finally:
         node.stop()

@@ -59,8 +59,15 @@ DEFAULT_SAMPLE_RATE = 16000
 #: fixed length, so this is the AEC's frame size as much as the mic's.
 DEFAULT_FRAME_SAMPLES = 160
 
-#: Playback runs at a larger block: it has no echo-cancellation
-#: alignment constraint, and smaller blocks buy underruns.
+#: Playback runs at 24 kHz because that is what its producers generate:
+#: Kokoro synthesises at 24 kHz and the chimes are built at 24 kHz.
+#: Capture and playback are separate streams and there is no reason
+#: they should share a rate — forcing one would mean resampling
+#: everything the speaker plays, to no benefit.
+DEFAULT_PLAYBACK_RATE = 24000
+
+#: Playback block size. No echo-cancellation alignment constraint here,
+#: and smaller blocks buy underruns.
 DEFAULT_PLAYBACK_BLOCK = 480
 
 
@@ -74,6 +81,7 @@ class AudioIONode(Node):
         name: str = "audio_io",
         sample_rate: int = DEFAULT_SAMPLE_RATE,
         frame_samples: int = DEFAULT_FRAME_SAMPLES,
+        playback_rate: int = DEFAULT_PLAYBACK_RATE,
         playback_block: int = DEFAULT_PLAYBACK_BLOCK,
         audio_backend: str = "avaudio",
         input_device: Any = None,
@@ -87,6 +95,7 @@ class AudioIONode(Node):
                          install_signal_handlers=install_signal_handlers)
         self._sample_rate = int(sample_rate)
         self._frame_samples = int(frame_samples)
+        self._playback_rate = int(playback_rate)
         self._playback_block = int(playback_block)
         self._audio_backend = audio_backend
         self._input_device = input_device
@@ -143,7 +152,8 @@ class AudioIONode(Node):
     def health(self) -> dict[str, Any]:
         return {
             "name": self.name,
-            "sample_rate": self._sample_rate,
+            "capture_rate": self._sample_rate,
+            "playback_rate": self._playback_rate,
             "capture": self._capture,
             "playback": self._playback,
             "aec": self._aec is not None,
@@ -244,7 +254,7 @@ class AudioIONode(Node):
             try:
                 from jaeger_os.core.audio.avaudio_io import OutputStream
                 self._out_stream = OutputStream(
-                    samplerate=self._sample_rate,
+                    samplerate=self._playback_rate,
                     channels=1,
                     dtype="float32",
                     blocksize=self._playback_block,
@@ -259,7 +269,7 @@ class AudioIONode(Node):
 
         import sounddevice as sd
         self._out_stream = sd.OutputStream(
-            samplerate=self._sample_rate,
+            samplerate=self._playback_rate,
             channels=1,
             dtype="float32",
             blocksize=self._playback_block,
@@ -268,19 +278,56 @@ class AudioIONode(Node):
         self._out_stream.start()
 
     def _on_speaker_frame(self, msg: Any) -> None:
-        """A TTS (or anything else) wants audio played.
+        """Anything that wants audio played — TTS, a wake chime, a
+        notification — lands here. Three producers share this device
+        today; before the driver existed they each opened it.
 
-        The samples go into the AEC reference on the way in, not on the
+        The samples go into the AEC reference on the way IN, not on the
         way out of the speaker: the reference must describe what the
-        mic is ABOUT to hear, and writing it here is what keeps the
-        canceller ahead of the room.
+        mic is about to hear, and writing it here keeps the canceller
+        ahead of the room.
         """
         samples = np.frombuffer(msg.samples, dtype=np.float32)
         if samples.size == 0:
             return
-        self.reference.write(samples)
+
+        # Producers declare their own rate. Kokoro synthesises at
+        # 24 kHz, chimes are built at 24 kHz, and a caller may hand us
+        # something else entirely — resample rather than play it at the
+        # wrong pitch.
+        rate = int(getattr(msg, "sample_rate", 0)) or self._playback_rate
+        playable = self._resample(samples, rate, self._playback_rate)
+
+        # The AEC reference lives at the CAPTURE rate, not the playback
+        # rate: it is subtracted from mic frames, so it has to be in the
+        # mic's time base. Getting this wrong does not error — it just
+        # cancels nothing, which is the kind of bug you chase with your
+        # ears.
+        self.reference.write(self._resample(samples, rate, self._sample_rate))
+
         with self._out_lock:
-            self._out_pending.append(samples)
+            self._out_pending.append(playable)
+
+    @staticmethod
+    def _resample(samples: np.ndarray, src: int, dst: int) -> np.ndarray:
+        if src == dst or samples.size == 0:
+            return samples
+        try:
+            from scipy.signal import resample_poly
+            from math import gcd
+            g = gcd(src, dst)
+            return resample_poly(samples, up=dst // g,
+                                 down=src // g).astype(np.float32)
+        except Exception:  # noqa: BLE001
+            # Linear fallback keeps audio at the right PITCH and
+            # duration without scipy. Cheaper and rougher; a wrong-pitch
+            # voice is far more wrong than a slightly aliased one.
+            n = int(round(samples.size * dst / src))
+            if n <= 0:
+                return np.zeros(0, dtype=np.float32)
+            idx = np.linspace(0, samples.size - 1, n, dtype=np.float64)
+            return np.interp(idx, np.arange(samples.size),
+                             samples).astype(np.float32)
 
     def _next_playback(self, want: int) -> np.ndarray:
         """Pop exactly ``want`` samples, zero-padded on underrun."""

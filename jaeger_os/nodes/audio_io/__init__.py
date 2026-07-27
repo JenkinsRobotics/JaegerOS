@@ -22,6 +22,7 @@ across a boundary 100 times a second.
 from .node import (
     DEFAULT_FRAME_SAMPLES,
     DEFAULT_PLAYBACK_BLOCK,
+    DEFAULT_PLAYBACK_RATE,
     DEFAULT_SAMPLE_RATE,
     AudioIONode,
 )
@@ -56,6 +57,7 @@ def make_audio_io_node(bus, config=None):
         name=cfg.get("name", "audio_io"),
         sample_rate=sample_rate,
         frame_samples=frame_samples,
+        playback_rate=int(cfg.get("playback_rate", DEFAULT_PLAYBACK_RATE)),
         playback_block=int(cfg.get("playback_block", DEFAULT_PLAYBACK_BLOCK)),
         audio_backend=cfg.get("audio_backend", "avaudio"),
         input_device=cfg.get("input_device"),
@@ -67,4 +69,5 @@ def make_audio_io_node(bus, config=None):
 
 
 __all__ = ["AudioIONode", "make_audio_io_node", "DEFAULT_SAMPLE_RATE",
-           "DEFAULT_FRAME_SAMPLES", "DEFAULT_PLAYBACK_BLOCK"]
+           "DEFAULT_FRAME_SAMPLES", "DEFAULT_PLAYBACK_RATE",
+           "DEFAULT_PLAYBACK_BLOCK"]
