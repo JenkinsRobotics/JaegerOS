@@ -96,7 +96,12 @@ class JaegerApp:
         # config" (JROS uses per-instance configs under sandbox/,
         # not a root-level config.yaml). Skip loading without falling
         # into root / "" → root/ → exists() → load_config(dir) → fail.
-        if self.spec.config:
+        if self.spec.inline_config:
+            # [config.*] tables in jaeger.toml. One file, one format,
+            # real types — TOML will not turn "NO" into False or eat a
+            # digit off version 1.10 the way YAML does.
+            self.config = self.spec.inline_config
+        elif self.spec.config:
             cfg_path = self.root / self.spec.config
             self.config = load_config(cfg_path) if cfg_path.exists() else {}
         else:

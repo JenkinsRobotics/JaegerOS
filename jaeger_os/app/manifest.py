@@ -76,6 +76,11 @@ class AppSpec:
     autostart: bool = False
     shell_quits_core: bool = True
     config: str = "config.yaml"
+    #: Settings written INLINE as [config.<key>] tables. A small app is
+    #: then one file: topology and knobs in the same place, in the same
+    #: format, with real types. Mutually exclusive with a config file —
+    #: see load_manifest.
+    inline_config: dict[str, Any] = dataclasses.field(default_factory=dict)
     # The control plane: an ipc socket letting a CLI/GUI in ANOTHER
     # process inspect and command this app. On by default because a
     # node-based app you cannot inspect from outside is the thing Mochi
@@ -116,8 +121,23 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
         raise FileNotFoundError(f"no manifest at {p}")
     raw = tomllib.loads(p.read_text(encoding="utf-8"))
 
-    _check_keys(raw, {"app", "bus", "core", "node", "surface"}, "top level")
+    _check_keys(raw, {"app", "bus", "core", "node", "surface", "config"},
+                "top level")
     app_raw = raw.get("app") or {}
+
+    # Settings written inline as [config.<key>] tables, so a small app
+    # is ONE file. Refused alongside a config file rather than merged:
+    # "which file is my setting in" is a question nobody should have to
+    # ask, and a silent precedence rule is how you debug the wrong copy.
+    inline_config = raw.get("config") or {}
+    if inline_config and not isinstance(inline_config, dict):
+        raise ValueError(f"{p}: [config] must be a table of tables")
+    if inline_config and (p.parent / str(app_raw.get("config",
+                                                     "config.yaml"))).is_file():
+        raise ValueError(
+            f"{p}: settings are in BOTH [config.*] here and "
+            f"{app_raw.get('config', 'config.yaml')}. Pick one — delete the "
+            f"file, or set config = \"\" in [app] to use the inline tables.")
     _check_keys(app_raw, {
         "name", "version", "requires_framework", "mode", "event_loop",
         "ui", "single_instance", "autostart", "shell_quits_core", "config",
@@ -136,6 +156,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
         autostart=bool(app_raw.get("autostart", False)),
         shell_quits_core=bool(app_raw.get("shell_quits_core", True)),
         config=str(app_raw.get("config", "config.yaml")),
+        inline_config=inline_config,
         control=bool(app_raw.get("control", True)),
     )
     _refuse(spec.mode in _MODES, f"[app] mode {spec.mode!r} not in {_MODES}")
