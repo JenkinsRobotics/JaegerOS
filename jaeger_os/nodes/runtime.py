@@ -515,21 +515,55 @@ def _build_audio_session_node(
     return node
 
 
+_audio_io_node: Any = None
+_audio_io_thread: Any = None
+
+
+def ensure_audio_io_node(*, config: dict[str, Any] | None = None) -> Any:
+    """Make sure the audio driver is running.
+
+    Nothing else opens an audio device, so nothing else HEARS or SPEAKS
+    without this. An STT engine with no driver subscribes successfully
+    and receives silence forever; a TTS engine publishes into a topic
+    nobody consumes. Both warn (see whisper's `_MicStream` liveness
+    check and kokoro's `BusPlayer.wait_until_drained`), but the fix is
+    here: start the driver.
+
+    Idempotent, and started lazily by whoever needs audio first, the
+    same shape as :func:`ensure_tts_node`.
+    """
+    global _audio_io_node, _audio_io_thread
+    with _lock:
+        if _audio_io_node is not None:
+            return _audio_io_node
+    from jaeger_os.nodes.audio_io import make_audio_io_node
+    node = make_audio_io_node(get_bus(), config or {})
+    thread = _thread_factory(node)
+    thread.start()
+    _wait_for_node_running(node, timeout_s=2.0)
+    with _lock:
+        _audio_io_node = node
+        _audio_io_thread = thread
+    return node
+
+
 def ensure_audio_session_node(
     *,
     config: AudioSessionConfig,
 ) -> AudioSessionNode:
-    """Make sure exactly one audio session node owns the mic.
+    """Make sure exactly one audio session node is listening.
 
-    AEC decoupling (0.9): does NOT call :func:`ensure_tts_node`
-    unconditionally — building/starting the mic session must never
-    require a TTS-slot module to be installed. If ``config.barge_in``
-    is set AND a tts-slot module is actually installed,
-    :func:`_default_audio_session_factory` resolves (and, as a side
-    effect, starts) TTS to share its ``reference_buffer`` as the AEC
-    far-end reference; otherwise this session simply runs without one
-    (falls back to mic-pause during playback, same as always).
+    Starts the audio driver first: this session consumes
+    ``/sense/mic/pcm``, and without a producer it would subscribe
+    successfully and then hear nothing, forever, reporting healthy the
+    whole time.
+
+    It does NOT ensure TTS. Echo cancellation happens in the driver, so
+    listening no longer requires a TTS-slot module to be installed —
+    which is what the 0.9 AEC-decoupling work was reaching for and only
+    half achieved while the two engines each owned half a device pair.
     """
+    ensure_audio_io_node()
     global _audio_session_node, _audio_session_thread, _audio_session
     sup = _supervisor
     if sup is not None and sup.has("audio_session") and sup.enabled("audio_session"):

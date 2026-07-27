@@ -466,3 +466,36 @@ def test_state_is_not_republished_every_block(bus):
     finally:
         node.stop()
         t.join(timeout=2)
+
+
+# ── the driver actually gets started ─────────────────────────────
+
+def test_starting_a_listening_session_starts_the_driver(monkeypatch):
+    """The last mile. A driver nothing starts is a system where STT
+    subscribes successfully and hears silence forever while reporting
+    healthy — the exact failure the whole split had to avoid."""
+    from jaeger_os.nodes import runtime
+
+    monkeypatch.setattr(runtime, "_audio_io_node", None)
+    monkeypatch.setattr(runtime, "_audio_io_thread", None)
+    built = []
+
+    def _fake_make(bus, config):
+        node = AudioIONode(bus=bus, audio_backend="fake",
+                           capture=False, playback=False)
+        built.append(node)
+        return node
+
+    import jaeger_os.nodes.audio_io as audio_io_pkg
+    monkeypatch.setattr(audio_io_pkg, "make_audio_io_node", _fake_make)
+
+    node = runtime.ensure_audio_io_node()
+    try:
+        assert built, "the driver was never constructed"
+        assert node is built[0]
+        # Idempotent: a second caller must not open the device twice.
+        assert runtime.ensure_audio_io_node() is node
+        assert len(built) == 1
+    finally:
+        node.stop()
+        monkeypatch.setattr(runtime, "_audio_io_node", None)
