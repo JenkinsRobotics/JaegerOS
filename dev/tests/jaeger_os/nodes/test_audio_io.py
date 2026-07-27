@@ -374,3 +374,95 @@ def test_capture_only_never_opens_a_speaker(bus):
     finally:
         node.stop()
         t.join(timeout=2)
+
+
+# ── the speaker reports on itself ────────────────────────────────
+
+def test_the_speaker_says_when_it_starts_and_finishes(bus):
+    """A publisher cannot otherwise tell "my audio finished being SENT"
+    from "my audio finished PLAYING". The second is what a done-ack
+    needs, and only the device knows it."""
+    states = []
+    bus.subscribe(topics.ACT_SPEAKER_STATE, states.append)
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        bus.publish(topics.AudioOutFrame(
+            samples=np.full(240, 0.2, dtype=np.float32).tobytes(),
+            sample_rate=node._playback_rate, correlation_id="utterance-7"))
+        assert _wait(lambda: any(s.state == "playing" for s in states))
+
+        # Drain it through the device.
+        out = np.zeros((480, 1), dtype=np.float32)
+        node._fill_playback(out, 480, None, None)
+        assert _wait(lambda: any(s.state == "idle" for s in states))
+
+        done = [s for s in states if s.state == "idle"][-1]
+        assert done.correlation_id == "utterance-7", (
+            "a publisher must be able to tell its own audio finishing "
+            "from someone else's")
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_stop_drops_audio_already_queued(bus):
+    """Barge-in. A TTS engine can stop synthesising on its own but
+    cannot stop the sentence already handed to the device — that half
+    second is what makes an assistant feel deaf."""
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        bus.publish(topics.AudioOutFrame(
+            samples=np.full(48000, 0.5, dtype=np.float32).tobytes(),
+            sample_rate=node._playback_rate))          # 2 seconds of speech
+        assert _wait(lambda: node._out_pending)
+
+        bus.publish(topics.SpeakerStop())
+        assert _wait(lambda: not node._out_pending), "audio kept playing"
+
+        out = np.full((240, 1), 9.0, dtype=np.float32)
+        node._fill_playback(out, 240, None, None)
+        assert np.allclose(out[:, 0], 0.0), "still emitting after stop"
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_stop_clears_the_echo_reference_too(bus):
+    """The reference describes audio that will now never be played.
+    Leaving it makes the canceller subtract a voice the room never
+    heard — cancelling real speech instead of an echo."""
+    node = _node(bus, aec=_SubtractingAEC())
+    t = _run(node)
+    try:
+        node._on_speaker_frame(topics.AudioOutFrame(
+            samples=np.full(1600, 0.5, dtype=np.float32).tobytes(),
+            sample_rate=node._sample_rate))
+        node._on_speaker_stop(topics.SpeakerStop())
+        assert np.count_nonzero(node.reference.pop_frame(160)) == 0
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_state_is_not_republished_every_block(bus):
+    """It is an edge signal, not a heartbeat. Publishing per callback
+    would put a message on the bus every 20 ms forever."""
+    states = []
+    bus.subscribe(topics.ACT_SPEAKER_STATE, states.append)
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        bus.publish(topics.AudioOutFrame(
+            samples=np.full(240, 0.2, dtype=np.float32).tobytes(),
+            sample_rate=node._playback_rate))
+        assert _wait(lambda: states)
+        for _ in range(20):
+            out = np.zeros((240, 1), dtype=np.float32)
+            node._fill_playback(out, 240, None, None)
+        time.sleep(0.3)
+        assert len(states) <= 3, f"chattered {len(states)} states"
+    finally:
+        node.stop()
+        t.join(timeout=2)

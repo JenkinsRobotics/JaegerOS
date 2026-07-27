@@ -91,7 +91,7 @@ def _default_bus_factory() -> Bus:
     return InProcBus()
 
 
-def _default_synth_factory() -> Synthesizer:
+def _default_synth_factory(bus: Bus | None = None) -> Synthesizer:
     # Late import — speak.py imports from this module, so a module-level
     # import would be circular. 0.9 step 4 split: KokoroTTS/
     # KokoroTTSConfig no longer live at a hardcoded jaeger_os.nodes.
@@ -130,7 +130,12 @@ def _default_synth_factory() -> Synthesizer:
         lang = schemas_mod.load_yaml(layout.config_path, schemas_mod.Config).kokoro_tts.lang
     except Exception:  # noqa: BLE001 — fresh/unconfigured instance, or no Mind installed
         pass
-    return KokoroTTS(voice=_resolve_voice(), lang=lang)
+    # The bus is how synthesised audio reaches the speaker: the engine
+    # publishes /act/speaker/pcm rather than opening an output device,
+    # so the audio_io driver can own it (and feed its own echo
+    # canceller). None keeps the engine on a local device — the shape
+    # dev tools and benches use when there is no bus at all.
+    return KokoroTTS(voice=_resolve_voice(), lang=lang, bus=bus)
 
 
 def _default_tts_node_factory(
@@ -228,7 +233,7 @@ def _default_audio_thread_factory(node: AudioSessionNode) -> threading.Thread:
 
 
 _bus_factory: Callable[[], Bus] = _default_bus_factory
-_synth_factory: Callable[[], Synthesizer] = _default_synth_factory
+_synth_factory: Callable[..., Synthesizer] = _default_synth_factory
 _tts_node_factory: Callable[..., TTSNode] = _default_tts_node_factory
 _thread_factory: Callable[[TTSNode], threading.Thread] = _default_thread_factory
 _audio_session_factory: Callable[[AudioSessionConfig], AudioSession] = (
@@ -356,7 +361,7 @@ def _build_tts_node(bus: Bus, config: dict[str, Any]) -> TTSNode:
     the SAME objects the supervisor is running.
     """
     global _synth, _tts_node
-    synth = _synth_factory()
+    synth = _synth_factory(bus)
     node = _tts_node_factory(bus=bus, synthesizer=synth)
     if bool(config.get("warm", False)):
         try:
@@ -410,7 +415,7 @@ def ensure_tts_node(*, warm: bool = False) -> TTSNode:
     synth_to_warm: Any = None
     with _lock:
         if _tts_node is None:
-            _synth = _synth_factory()
+            _synth = _synth_factory(bus)
             _tts_node = _tts_node_factory(bus=bus, synthesizer=_synth)
             _tts_thread = _thread_factory(_tts_node)
             _tts_thread.start()

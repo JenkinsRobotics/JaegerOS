@@ -117,6 +117,12 @@ class AudioIONode(Node):
         self._frames_captured = 0
         self._frames_played = 0
         self._underruns = 0
+        # Playback state, reported on ACT_SPEAKER_STATE. A publisher
+        # cannot otherwise tell "my audio finished being SENT" from
+        # "my audio finished PLAYING" — the second is the one that
+        # matters for a done-ack.
+        self._playing = False
+        self._last_correlation: str | None = None
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -124,6 +130,7 @@ class AudioIONode(Node):
         if self._playback:
             self._open_output()
             self.subscribe(topics.ACT_SPEAKER_PCM, self._on_speaker_frame)
+            self.subscribe(topics.ACT_SPEAKER_STOP, self._on_speaker_stop)
         if self._capture:
             self._open_input()
         self._log(
@@ -159,6 +166,7 @@ class AudioIONode(Node):
             "aec": self._aec is not None,
             "frames_captured": self._frames_captured,
             "frames_played": self._frames_played,
+            "playing": self._playing,
             "underruns": self._underruns,
         }
 
@@ -307,6 +315,43 @@ class AudioIONode(Node):
 
         with self._out_lock:
             self._out_pending.append(playable)
+            self._last_correlation = msg.correlation_id
+        self._announce_playback(True)
+
+    def _on_speaker_stop(self, msg: Any) -> None:
+        """Barge-in: drop everything queued, immediately.
+
+        A TTS engine can stop SYNTHESISING on its own, but cannot stop
+        the sentence already handed to the device. That half-second is
+        what makes an assistant feel deaf when you talk over it.
+        """
+        with self._out_lock:
+            self._out_pending.clear()
+        # The echo reference describes audio that will now never be
+        # played. Leaving it would have the canceller subtracting a
+        # voice the room never heard.
+        try:
+            self.reference.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        self._announce_playback(False)
+
+    def _announce_playback(self, playing: bool) -> None:
+        if playing == self._playing:
+            return
+        self._playing = playing
+        with self._out_lock:
+            queued = sum(int(c.size) for c in self._out_pending)
+        try:
+            self.publish(topics.SpeakerState(
+                state="playing" if playing else "idle",
+                queued_ms=int(queued * 1000 / self._playback_rate),
+                underruns=self._underruns,
+                correlation_id=self._last_correlation,
+                node_id=self.name,
+            ))
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _resample(samples: np.ndarray, src: int, dst: int) -> np.ndarray:
@@ -351,11 +396,28 @@ class AudioIONode(Node):
 
     def _fill_playback(self, outdata, frames, time_info, status) -> None:
         outdata[:, 0] = self._next_playback(frames)
+        self._maybe_announce_drained()
+
+    def _maybe_announce_drained(self) -> None:
+        """Flip to idle the moment the queue empties.
+
+        Published from the audio callback, which is safe for the same
+        reason capture is: the bus hands off with put_nowait. It is
+        also the only place that knows, since draining is defined by
+        the device having consumed everything.
+        """
+        if not self._playing:
+            return
+        with self._out_lock:
+            empty = not self._out_pending
+        if empty:
+            self._announce_playback(False)
 
     def _fill_playback_sd(self, outdata, frames, time_info, status) -> None:
         if status:
             print(f"[{self.name}] speaker {status}", file=sys.stderr)
         outdata[:, 0] = self._next_playback(frames)
+        self._maybe_announce_drained()
 
 
 __all__ = ["AudioIONode", "DEFAULT_SAMPLE_RATE", "DEFAULT_FRAME_SAMPLES",

@@ -115,7 +115,13 @@ ACT_SPEECH_SAY = "/act/speech/say"
 ACT_SPEECH_STOP = "/act/speech/stop"
 ACT_SPEECH_SPOKEN = "/act/speech/spoken"     # done-ack, back from the device
 ACT_SPEECH_CHUNK = "/act/speech/chunk"       # synthesised audio, in flight
+# The speaker, shaped like every other output device: what to play,
+# how to interrupt it, and how it is going. Same three-part shape as
+# /act/display/{play,stop,state} — a driver you cannot tell to stop,
+# and cannot ask whether it finished, is not a finished driver.
 ACT_SPEAKER_PCM = "/act/speaker/pcm"
+ACT_SPEAKER_STOP = "/act/speaker/stop"
+ACT_SPEAKER_STATE = "/act/speaker/state"
 
 ACT_MOTOR_COMMAND = "/act/motor/command"
 ACT_LIGHT_SET = "/act/light/set"
@@ -357,12 +363,52 @@ class SpeechCommand(TopicMessage):
 
 
 class AudioOutFrame(TopicMessage):
-    """Synthesized audio frames bound for the speaker.  Binary
-    payload; published by the tts node, consumed by audio_out."""
+    """Audio bound for the speaker.  Binary payload.
+
+    Anything may publish this — a TTS engine, a wake chime, a
+    notification sound.  ``sample_rate`` is the PRODUCER's rate, not
+    the device's: the driver resamples.  Declaring it wrong does not
+    raise, it just plays at the wrong pitch.
+
+    Set ``correlation_id`` to learn when this specific audio finished:
+    the driver echoes the last id it consumed on
+    :data:`ACT_SPEAKER_STATE`.
+    """
     topic: str = ACT_SPEAKER_PCM
     samples: bytes = b""  # float32 little-endian PCM
     sample_rate: int = 24000
     channels: int = 1
+
+
+class SpeakerStop(TopicMessage):
+    """Drop everything queued for the speaker, now.
+
+    This is barge-in: the user started talking over the AI, and the
+    audio already handed to the driver has to go. Without it a TTS
+    engine can stop SYNTHESISING but cannot stop the sentence already
+    in flight, which is the half-second that makes an assistant feel
+    deaf.
+    """
+    topic: str = ACT_SPEAKER_STOP
+
+
+class SpeakerState(TopicMessage):
+    """The speaker reporting on itself.
+
+    ``state`` flips to ``"idle"`` when the queue drains, which is how a
+    publisher learns its audio finished PLAYING rather than merely
+    finished being sent. A TTS engine that owned its own device could
+    just block on drain; one that publishes has to be told.
+
+    ``correlation_id`` (inherited) carries the id of the last frame
+    actually consumed, so a publisher can tell its own utterance
+    finishing from someone else's.
+    """
+    topic: str = ACT_SPEAKER_STATE
+    state: str = "idle"            # "playing" | "idle"
+    queued_ms: int = 0             # audio still to play
+    underruns: int = 0             # cumulative; a rising count is a
+                                   # producer that cannot keep up
 
 
 class EStop(TopicMessage):
@@ -716,6 +762,8 @@ TOPIC_TO_CLASS: dict[str, type[TopicMessage]] = {
     ACT_SPEECH_SPOKEN: SpokenAck,
     ACT_SPEECH_CHUNK: TtsChunk,
     ACT_SPEAKER_PCM: AudioOutFrame,
+    ACT_SPEAKER_STOP: SpeakerStop,
+    ACT_SPEAKER_STATE: SpeakerState,
     ACT_MOTOR_COMMAND: MotionCommand,
     ACT_LIGHT_SET: LightCommand,
     ACT_ESTOP_TRIGGER: EStop,
@@ -780,7 +828,8 @@ __all__ = [
     "ACT_DISPLAY_PLAY", "ACT_DISPLAY_STOP", "ACT_DISPLAY_FRAME",
     "ACT_DISPLAY_STATE", "ACT_DISPLAY_STATS",
     "ACT_SPEECH_SAY", "ACT_SPEECH_STOP", "ACT_SPEECH_SPOKEN",
-    "ACT_SPEECH_CHUNK", "ACT_SPEAKER_PCM",
+    "ACT_SPEECH_CHUNK", "ACT_SPEAKER_PCM", "ACT_SPEAKER_STOP",
+    "ACT_SPEAKER_STATE",
     "ACT_MOTOR_COMMAND", "ACT_LIGHT_SET", "ACT_ESTOP_TRIGGER",
     "ACT_TIMELINE_RUN", "ACT_TIMELINE_PROGRESS",
     # Constants — /sys/
@@ -798,7 +847,7 @@ __all__ = [
     "DisplayCommand", "DisplayStop", "DisplayFrame", "DisplayState",
     "DisplayStats",
     "SpeechCommand", "SpeechStop", "AudioOutFrame", "MotionCommand",
-    "LightCommand", "EStop",
+    "LightCommand", "EStop", "SpeakerStop", "SpeakerState",
     "TimelineCommand", "TimelineProgress",
     "NodeHealth", "NodeMeta",
     "XpAwarded", "SkillLevelUp", "SkillUnlocked", "SkillMastered",

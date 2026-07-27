@@ -110,7 +110,8 @@ def _install_defaults() -> None:
     from jaeger_os.contract import topics as t
 
     # Safety and control — a lost one is not a lost update.
-    for topic in (t.ACT_ESTOP_TRIGGER, t.ACT_SPEECH_STOP, t.ACT_DISPLAY_STOP):
+    for topic in (t.ACT_ESTOP_TRIGGER, t.ACT_SPEECH_STOP, t.ACT_DISPLAY_STOP,
+                  t.ACT_SPEAKER_STOP):
         _register(topic, Qos(depth=256, reliability=RELIABLE))
 
     # Frames — newest wins, always.
