@@ -63,28 +63,27 @@ class GateDecision:
 
 
 class AudioSession:
-    """Own mic/AEC/STT state for one realtime voice session.
+    """Own STT state for one realtime voice session.
 
-    AEC is optional and slot-agnostic: the caller may hand this session
-    a :class:`~jaeger_os.core.audio.reference_buffer.FarEndReference`
-    (``far_end``) — anything that can supply the audio currently being
-    played out — and, if barge-in is on, this session's AEC will use it
-    to cancel the AI's own voice out of the mic signal. This session
-    never imports or names a TTS type; ``jaeger_os/nodes/runtime.py`` is
-    what resolves a real provider from whichever TTS-slot module (if
-    any) is installed, in-process, and hands it in here already built.
-    No provider → AEC degrades gracefully (a disconnected buffer that
-    only ever pops silence — the multiprocess path should eventually
-    replace that with a dedicated far-end topic when raw audio needs to
-    cross a process boundary).
+    It no longer owns the mic or the echo canceller.
+    :mod:`jaeger_os.nodes.audio_io` owns both and publishes cleaned
+    frames on ``/sense/mic/pcm``; this session's adapter subscribes.
+
+    That deletes a seam rather than moving it. There used to be a
+    far-end reference threaded from whichever TTS module was installed,
+    through ``nodes/runtime.py``, into this session, into the STT
+    adapter, into the mic callback — so that AEC could subtract the
+    AI's own voice. All of it existed because two modules each owned
+    half of one device pair. One driver owning both makes the whole
+    chain unnecessary: the reference never leaves the node that has
+    both signals.
     """
 
     def __init__(
         self,
         *,
         adapter: STTAdapter,
-        aec: Any = None,
-        reference_buffer: Any = None,
+
         barge_in_live: bool = False,
         self_speech_filter: bool = True,
         self_speech_threshold: float = 0.75,
@@ -95,8 +94,6 @@ class AudioSession:
         followup_window_s: float = 10.0,
     ) -> None:
         self.adapter = adapter
-        self.aec = aec
-        self.reference_buffer = reference_buffer
         self.barge_in_live = barge_in_live
         self.self_speech_filter = self_speech_filter
         self.self_speech_threshold = self_speech_threshold
@@ -123,58 +120,38 @@ class AudioSession:
         cls,
         config: AudioSessionConfig,
         *,
-        far_end: Any = None,
+        bus: Any = None,
         llm_client: Any = None,
         llm_lock: Any = None,
     ) -> "AudioSession":
         """Build the production Whisper-backed audio session.
 
-        ``far_end`` is an optional
-        :class:`~jaeger_os.core.audio.reference_buffer.FarEndReference`
-        — something with ``pop_frame(n)``/``clear()`` — supplied by the
-        caller (``jaeger_os/nodes/runtime.py``'s discovery-driven
-        wiring in production; ``None`` in headless/no-TTS/test builds).
-        This session never reaches into a TTS object itself; it only
-        ever sees whatever provider, if any, was already handed to it.
-        When ``far_end`` is ``None`` and barge-in is on, AEC still runs
-        against a fresh, disconnected buffer (pops silence — a no-op
-        cancellation, same as no far-end reference at all) rather than
-        failing to build.
+        ``bus`` is where mic frames come from. It replaces the
+        ``far_end`` reference this used to take: the STT adapter
+        subscribes to ``/sense/mic/pcm`` rather than opening a device,
+        and echo cancellation has already happened upstream in
+        :mod:`jaeger_os.nodes.audio_io`.
 
         ``llm_client`` + ``llm_lock`` enable the in-node LLM gate.
         The runtime singleton wires the brain's client through when
         ``ensure_audio_session_node`` runs after the brain has loaded.
         With ``llm_client=None`` the gate degrades to deterministic-
         filters-only (still safer than no gate at all)."""
-        aec = None
-        reference_buffer = None
-        barge_in_live = False
-        if config.barge_in:
-            try:
-                from jaeger_os.core.audio import (
-                    AECWrapper,
-                    ReferenceBuffer,
-                    aec_available,
-                )
-
-                if aec_available():
-                    aec = AECWrapper(sample_rate=16000, frame_ms=10, enabled=True)
-                    reference_buffer = far_end if far_end is not None else ReferenceBuffer(
-                        sample_rate=16000,
-                        capacity_seconds=2.0,
-                    )
-                    barge_in_live = True
-            except Exception:  # noqa: BLE001
-                aec = None
-                reference_buffer = None
-                barge_in_live = False
-
-        adapter = cls._build_adapter(config, aec=aec, reference_buffer=reference_buffer)
+        # AEC lives in jaeger_os.nodes.audio_io now, with the devices.
+        # This session no longer builds one, owns a reference buffer, or
+        # knows whether cancellation is running — it receives frames
+        # that are already clean.
+        #
+        # `barge_in_live` therefore reflects what the OPERATOR asked
+        # for, not what the canceller achieved; the driver's health()
+        # reports the authoritative AEC state. When barge-in is on and
+        # the driver has no AEC, self-speech filtering (on by default,
+        # `config.self_speech_filter`) is the backstop that keeps the
+        # agent from answering itself.
+        adapter = cls._build_adapter(config, bus=bus)
         return cls(
             adapter=adapter,
-            aec=aec,
-            reference_buffer=reference_buffer,
-            barge_in_live=barge_in_live,
+            barge_in_live=bool(config.barge_in),
             self_speech_filter=config.self_speech_filter,
             self_speech_threshold=config.self_speech_threshold,
             llm_gate=config.llm_gate,
@@ -188,8 +165,7 @@ class AudioSession:
     def _build_adapter(
         config: AudioSessionConfig,
         *,
-        aec: Any,
-        reference_buffer: Any,
+        bus: Any,
     ) -> STTAdapter:
         wake_phrases = config.wake_phrases or _default_wake_phrases()
         # The STT method registry is the single swap point — flip variants
@@ -206,8 +182,7 @@ class AudioSession:
             )
         get = registry.get
 
-        return get(config.stt_mode).make(
-            config, aec, reference_buffer, wake_phrases)
+        return get(config.stt_mode).make(config, bus, wake_phrases)
 
     def start(self) -> None:
         self.adapter.start()
@@ -304,11 +279,10 @@ class AudioSession:
         self.last_reply_text = (text or "").strip()
 
     def clear_reference_buffer(self) -> None:
-        if self.reference_buffer is not None:
-            try:
-                self.reference_buffer.clear()
-            except Exception:  # noqa: BLE001
-                pass
+        """Kept as a no-op: the reference buffer moved into the audio
+        driver, which manages its own lifetime. Callers that used to
+        clear it around a pause boundary have nothing to clear."""
+        return None
 
     def _is_self_speech(self, text: str) -> bool:
         if not self.self_speech_filter or not self.last_reply_text:

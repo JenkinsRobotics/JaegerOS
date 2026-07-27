@@ -163,50 +163,19 @@ def _default_thread_factory(node: TTSNode) -> threading.Thread:
     )
 
 
-def _resolve_far_end_provider() -> Any:
-    """Return a :class:`~jaeger_os.core.audio.FarEndReference` for AEC,
-    IF a tts-slot module is actually installed — else ``None``.
-
-    This is the seam that replaces the old hard dependency ("building
-    an audio session always requires a TTS node"). AEC decoupling
-    (0.9): an STT engine's construction must never require a TTS
-    engine — STT and TTS are peers filling their own slots. Whether a
-    far-end reference is available is a runtime FACT (is a tts-slot
-    module installed right now?), never a hardcoded import — same
-    ``discover_modules()`` primitive the tts/stt engine-symbol guards
-    at the top of this file already use.
-
-    Only called when the caller actually wants AEC (``config.barge_in``
-    — see :func:`_default_audio_session_factory`), so a barge-in-off
-    session never touches TTS at all, and a body with no TTS-slot
-    module installed never even attempts ``ensure_tts_node()`` (which
-    would otherwise hard-fail — no module means no factory to build
-    one from).
-
-    Ensures the TTS node is actually running (so it starts producing
-    playback audio) and that its synth carries a shared
-    ``ReferenceBuffer``, creating + attaching one if this is the first
-    time AEC has been wired for this synth instance — the synth itself
-    (``KokoroTTS`` today) only ever writes to ``self.reference_buffer``
-    when something has set it; it never assumes one exists.
-    """
-    from jaeger_os.core.modules import discover_modules
-    if not discover_modules().get("tts"):
-        return None
-    ensure_tts_node()
-    synth = get_synth()
-    if synth is None:
-        return None
-    buf = getattr(synth, "reference_buffer", None)
-    if buf is None:
-        from jaeger_os.core.audio import ReferenceBuffer
-        buf = ReferenceBuffer(sample_rate=16000, capacity_seconds=2.0)
-        try:
-            synth.reference_buffer = buf
-        except Exception:  # noqa: BLE001 — synth doesn't accept the attr
-            return None
-    return buf
-
+# _resolve_far_end_provider() lived here until the audio driver existed.
+#
+# Its whole job was negotiating between two modules that each owned half
+# of one device pair: find the tts-slot module, start its node, reach
+# into its synth, attach a shared ReferenceBuffer, and hand that back so
+# the STT engine's mic callback could cancel the TTS's echo. Five layers
+# of plumbing to move one buffer between two modules that should never
+# have needed to know about each other.
+#
+# jaeger_os.nodes.audio_io owns the mic, the speaker and the canceller
+# together, so the reference never leaves the node that has both
+# signals. STT no longer needs TTS to be installed, running, or even to
+# exist — which is what "AEC decoupling" was reaching for.
 
 def _default_audio_session_factory(
     config: AudioSessionConfig,
@@ -222,13 +191,12 @@ def _default_audio_session_factory(
     _pipeline = getattr(main_mod, "_pipeline", {})
     llm_client = _pipeline.get("client")
     llm_lock = _pipeline.get("llm_lock")
-    # AEC decoupling (0.9): only resolve (and possibly start) a TTS
-    # node when this session actually wants barge-in — never as an
-    # unconditional side effect of building an audio session.
-    far_end = _resolve_far_end_provider() if config.barge_in else None
+    # Mic frames arrive on the bus from the audio driver. Building a
+    # voice session no longer resolves, starts, or even checks for a
+    # TTS module: echo cancellation happens upstream of both of them.
     return AudioSession.build(
         config,
-        far_end=far_end,
+        bus=get_bus(),
         llm_client=llm_client,
         llm_lock=llm_lock,
     )
@@ -528,13 +496,10 @@ def _build_audio_session_node(
     only manifest-config field it reads; audio_session's manifest node
     config carries no comparable per-boot flag today).
 
-    AEC decoupling (0.9): does NOT call :func:`ensure_tts_node`
-    unconditionally anymore — an STT-slot module's construction must
-    never require a TTS-slot module to be installed. See
-    :func:`_default_audio_session_factory` /
-    :func:`_resolve_far_end_provider`: TTS only gets ensured when the
-    real config asks for barge-in AND a tts-slot module is actually
-    installed.
+    Never touches TTS at all: mic frames come from the audio driver,
+    and echo cancellation happens there, so an STT-slot module's
+    construction has no reason to know whether a TTS-slot module
+    exists.
     """
     global _audio_session, _audio_session_node
     session = _audio_session_factory(_load_audio_session_config())
