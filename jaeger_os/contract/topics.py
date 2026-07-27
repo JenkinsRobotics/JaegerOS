@@ -114,7 +114,9 @@ ACT_DISPLAY_STATS = "/act/display/stats"
 ACT_SPEECH_SAY = "/act/speech/say"
 ACT_SPEECH_STOP = "/act/speech/stop"
 ACT_SPEECH_SPOKEN = "/act/speech/spoken"     # done-ack, back from the device
-ACT_SPEECH_CHUNK = "/act/speech/chunk"       # synthesised audio, in flight
+ACT_SPEECH_CHUNK = "/act/speech/chunk"       # per-chunk AMPLITUDE, for
+                                             # lip-sync — not the audio,
+                                             # which is ACT_SPEAKER_PCM
 # The speaker, shaped like every other output device: what to play,
 # how to interrupt it, and how it is going. Same three-part shape as
 # /act/display/{play,stop,state} — a driver you cannot tell to stop,
