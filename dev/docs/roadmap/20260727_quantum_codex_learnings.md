@@ -56,7 +56,7 @@ and the startup report (below) must say which mode each node is in.
 
 ---
 
-## 2. A structured startup report
+## 2. A structured startup report  ✅ SHIPPED
 
 **Theirs** (their item D, shipped):
 
@@ -76,7 +76,7 @@ declared, resolved, started, and then fail its first tick.
 
 ---
 
-## 3. Link health is a separate question from node health
+## 3. Link health is a separate question from node health  ✅ SHIPPED
 
 **Theirs.** Every device MUST implement:
 
@@ -94,9 +94,26 @@ robot is alive. Today a JP01 node whose serial link died reports
 `RUNNING` forever, because its tick loop is fine — it is the link that
 is not.
 
-**Proposal.** `kind: driver` modules must implement `link_ok() -> bool`,
-and `NodeHealth` grows a field for it. Enforced by the module gates the
-same way `kind` is.
+**SHIPPED.** `Node.link_ok()` returns `bool | None` — `None` meaning
+"owns no device", correct for everything that is not a driver. A
+`False` makes `health_level()` ERROR, not WARN: a driver that cannot
+reach its device is not degraded, it is not doing its job, and WARN is
+how a dead robot looks healthy on a dashboard. A check that RAISES
+counts as down and must not take out the heartbeat carrying that news.
+
+`NodeHealth.link_connected` already existed and was hardcoded `False`,
+so every node in the system looked disconnected and the field was
+worthless. It now carries the real answer, and `True` for nodes with no
+device — `False` means "a link that SHOULD be up is down", which is the
+only actionable reading.
+
+`audio_io` implements it against the honest test: are FRAMES MOVING.
+A stream object that exists proves nothing — an input stream stays open
+and silent after the device is unplugged or CoreAudio wedges. Silence
+for 2s (200 missed frames) is a dead link, with a grace window while
+the device opens, because that measures 3.6s.
+
+The module gates hold `kind: driver` to it. Engines skip, correctly.
 
 ---
 

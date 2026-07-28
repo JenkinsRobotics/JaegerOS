@@ -343,16 +343,47 @@ class Node(abc.ABC):
         except Exception:  # noqa: BLE001
             pass
 
+    def link_ok(self) -> bool | None:
+        """Is the DEVICE this node owns actually reachable?
+
+        ``None`` — the default — means "not a device node", and is
+        correct for anything that owns no hardware.
+
+        A ``kind: driver`` module MUST override this, and the module
+        gates enforce it. The reason is a failure mode that produces no
+        symptom: a node whose serial link died keeps ticking happily and
+        reports RUNNING forever, because the tick loop is fine. It is
+        the LINK that is gone, and nothing else in the system can tell.
+
+        "The node is running" and "the motor controller is answering"
+        are different facts, and only the second one means the robot is
+        alive. Implement it as whatever proves the device is there —
+        a ping, a status query, a watchdog counter that must advance.
+        """
+        return None
+
     def health_level(self) -> str:
         """Severity for this heartbeat. Override for domain rules.
 
-        Default: ERROR if the node recorded a fatal error, WARN if ticks
-        have raised since the last heartbeat, otherwise OK. STALE is
-        never returned here — a node that has stopped heartbeating
-        cannot report that it stopped; only a consumer watching the
-        clock can (see ``HealthCache``).
+        Default: ERROR if the node recorded a fatal error OR its device
+        link is down, WARN if ticks have raised since the last
+        heartbeat, otherwise OK. STALE is never returned here — a node
+        that has stopped heartbeating cannot report that it stopped;
+        only a consumer watching the clock can (see ``HealthCache``).
+
+        A dead link is ERROR, not WARN, on purpose: a driver that
+        cannot reach its device is not degraded, it is not doing its
+        job. Reporting that as a warning is how a dead robot looks
+        healthy on a dashboard.
         """
         if self._error is not None:
+            return topics.HEALTH_ERROR
+        try:
+            if self.link_ok() is False:
+                return topics.HEALTH_ERROR
+        except Exception:  # noqa: BLE001
+            # A link check that RAISES is a link that is down, not a
+            # reason to lose the heartbeat carrying that news.
             return topics.HEALTH_ERROR
         if self._tick_errors > self._reported_tick_errors:
             return topics.HEALTH_WARN
@@ -403,13 +434,22 @@ class Node(abc.ABC):
         self._reported_tick_errors = self._tick_errors
         started = self._t_started_ns or 0
         try:
+            try:
+                link = self.link_ok()
+            except Exception:  # noqa: BLE001
+                link = False
             self.bus.publish(topics.NodeHealth(
                 node=self.name,
                 state=self._state.value,
                 level=level,
-                link_connected=False,
+                # False means "a link that SHOULD be up is down" —
+                # the actionable signal. A node with no device
+                # (link_ok() -> None) reports True, because there is no
+                # link to have lost. Hardcoding False here made every
+                # node in the system look disconnected.
+                link_connected=(link is not False),
                 last_controller_rx_age_s=0.0,
-                detail="",
+                detail="" if link is not False else "device link down",
                 uptime_s=(time.time_ns() - started) / 1e9 if started else 0.0,
                 tick_rate_hz=round(self._tick_rate_hz, 2),
                 tx_rate_hz=round(self._tx_rate_hz, 2),

@@ -43,6 +43,7 @@ side effect.
 from __future__ import annotations
 
 import sys
+import time
 import threading
 from typing import Any
 
@@ -65,6 +66,12 @@ DEFAULT_FRAME_SAMPLES = 160
 #: they should share a rate — forcing one would mean resampling
 #: everything the speaker plays, to no benefit.
 DEFAULT_PLAYBACK_RATE = 24000
+
+#: How long a capturing driver may hear nothing before its link is
+#: called down. Generous: a frame is due every 10 ms, so 2 s is 200
+#: missed frames — long past a hiccup, short enough that an operator
+#: is not staring at a green light while the robot is deaf.
+LINK_SILENCE_S = 2.0
 
 #: Playback block size. No echo-cancellation alignment constraint here,
 #: and smaller blocks buy underruns.
@@ -115,6 +122,8 @@ class AudioIONode(Node):
         self._out_pending: list[np.ndarray] = []
 
         self._frames_captured = 0
+        self._last_frame_at = 0.0
+        self._opened_at = 0.0
         self._frames_played = 0
         self._underruns = 0
         # Playback state, reported on ACT_SPEAKER_STATE. A publisher
@@ -156,6 +165,34 @@ class AudioIONode(Node):
                     pass
         self._in_stream = self._out_stream = None
 
+    def link_ok(self) -> bool:
+        """Is the audio hardware actually there?
+
+        A stream object that exists is not enough — what matters is
+        that FRAMES ARE MOVING. An input stream can be open and silent
+        after the device is unplugged or CoreAudio wedges, and the node
+        goes on ticking, reporting RUNNING, hearing nothing.
+
+        Capture is the honest test because it is continuous: if this
+        node is capturing and no frame has arrived in
+        LINK_SILENCE_S, the link is down whatever the stream object
+        says. Playback has no equivalent — silence is a legitimate
+        state for a speaker — so an output-only node reports on the
+        stream's existence alone.
+        """
+        if self._capture:
+            if self._in_stream is None:
+                return False
+            if self._frames_captured == 0:
+                # Still opening. Not a failure yet — opening the device
+                # measures ~3.6s on macOS.
+                return self._opened_at == 0.0 or (
+                    time.monotonic() - self._opened_at) < LINK_SILENCE_S
+            return (time.monotonic() - self._last_frame_at) < LINK_SILENCE_S
+        if self._playback:
+            return self._out_stream is not None
+        return None          # neither direction: nothing to be down
+
     def health(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -164,6 +201,7 @@ class AudioIONode(Node):
             "capture": self._capture,
             "playback": self._playback,
             "aec": self._aec is not None,
+            "link_ok": self.link_ok(),
             "frames_captured": self._frames_captured,
             "frames_played": self._frames_played,
             "playing": self._playing,
@@ -221,6 +259,7 @@ class AudioIONode(Node):
             callback=self._on_captured,
         )
         self._in_stream.start()
+        self._opened_at = time.monotonic()
 
     def _on_captured(self, indata, frames, time_info, status) -> None:
         """Audio-thread callback. Must not block, ever."""
@@ -232,6 +271,7 @@ class AudioIONode(Node):
         if self._aec is not None:
             mono = self._cancel_echo(mono)
         self._frames_captured += 1
+        self._last_frame_at = time.monotonic()
         try:
             self.publish(topics.AudioInFrame(
                 samples=mono.tobytes(),
