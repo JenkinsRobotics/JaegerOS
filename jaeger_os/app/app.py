@@ -114,10 +114,7 @@ class JaegerApp:
         self._start_control()
         self._install_signals()
         atexit.register(self.shutdown)
-        log(self.spec.name,
-            f"booted: {len([n for n in self.spec.nodes if n.enabled])} "
-            f"nodes, bus={self.spec.bus.backend}, "
-            f"mode={self.spec.mode}", bus=self.bus)
+        self._log_startup_report()
         return self
 
     def run(self) -> int:
@@ -136,6 +133,48 @@ class JaegerApp:
             if self.spec.event_loop != "none":
                 self.shutdown()
         return 0
+
+    def startup_report(self) -> list[str]:
+        """What actually came up, one line per node.
+
+        `--nodes` shows what WOULD run; this shows what DID, which is
+        not the same thing — a node can be declared, resolved, started,
+        and still fail its first tick. Borrowed from Quantum Codex,
+        where it is the first thing an operator reads.
+
+        Returned rather than printed so a surface or a test can use it.
+        """
+        lines = [f"{self.spec.name} {self.spec.version}"
+                 f"   bus={self.spec.bus.backend}  mode={self.spec.mode}"]
+        sup = self.supervisor
+        for node in self.spec.nodes:
+            if not node.enabled:
+                why = ("no module for slot "
+                       f"{node.slot!r}" if node.slot and not node.factory
+                       else "disabled")
+                lines.append(f"  [SKIP]  {node.id:16} — {why}")
+                continue
+            handle = sup._handles.get(node.id) if sup is not None else None
+            if handle is None:
+                lines.append(f"  [GONE]  {node.id:16} — never built")
+                continue
+            state = handle.state()
+            source = node.factory.split(":")[0] or node.slot
+            if handle.alive():
+                tag = "[OK]" if state == "running" else "[UP]"
+                lines.append(f"  {tag:7} {node.id:16} — {state}, {source}")
+            else:
+                err = (handle.last_error or "not running")
+                lines.append(f"  [FAIL]  {node.id:16} — {err}")
+        for surface in self.spec.surfaces:
+            if surface.enabled:
+                lines.append(f"  [OK]    {surface.id:16} — surface, "
+                             f"{surface.factory}")
+        return lines
+
+    def _log_startup_report(self) -> None:
+        for line in self.startup_report():
+            log(self.spec.name, line, bus=self.bus)
 
     def shutdown(self) -> None:
         """Reverse boot order. Idempotent; never raises; the
