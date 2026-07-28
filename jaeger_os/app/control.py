@@ -131,6 +131,17 @@ class ControlServer:
                 self._sock.close(linger=0)
             except Exception:  # noqa: BLE001
                 pass
+        # A unix socket outlives the process that bound it. ZMQ binds
+        # straight over a stale one, so this is tidiness rather than
+        # correctness — but /tmp/jaeger otherwise accumulates a file per
+        # app per crash forever, and "what is running" becomes
+        # unreadable exactly when someone is debugging a leftover.
+        if self.endpoint.startswith("ipc://"):
+            try:
+                pathlib.Path(self.endpoint[len("ipc://"):]).unlink(
+                    missing_ok=True)
+            except OSError:
+                pass
         self._started = False
 
     def _serve(self) -> None:

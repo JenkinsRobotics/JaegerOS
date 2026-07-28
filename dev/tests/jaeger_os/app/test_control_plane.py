@@ -12,6 +12,7 @@ runnable.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import threading
 import time
@@ -297,3 +298,127 @@ def test_an_overlong_socket_path_explains_itself():
     with pytest.raises(ControlError) as exc:
         ControlServer(endpoint=f"ipc://{long_path}").start()
     assert "unix-socket limit" in str(exc.value)
+
+
+# ── shutdown leaves nothing behind ───────────────────────────────
+
+@pytest.fixture
+def short_sock():
+    """A socket path SHORT enough to bind.
+
+    Not tmp_path: pytest's is ~140 chars and unix sockets cap the path
+    at ~104, so ControlServer rejects it — correctly, which is how this
+    fixture came to exist.
+    """
+    made = []
+
+    def make(name):
+        path = pathlib.Path(f"/tmp/jaeger-test-{name}-{os.getpid()}.sock")
+        made.append(path)
+        return f"ipc://{path}"
+
+    yield make
+    for path in made:
+        path.unlink(missing_ok=True)
+
+
+def test_stop_unlinks_the_socket_file(short_sock):
+    """A unix socket outlives the process that bound it.
+
+    ZMQ binds straight over a stale one, so this is tidiness rather
+    than correctness — but without it /tmp/jaeger accumulates a file
+    per app per crash forever, and 'what is running' becomes
+    unreadable exactly when someone is debugging a leftover.
+    """
+    endpoint = short_sock("unlink")
+    path = pathlib.Path(endpoint[len("ipc://"):])
+
+    server = ControlServer(endpoint=endpoint, catalog=None,
+                           health=None, bus=None).start()
+    assert path.exists(), "never bound"
+    server.stop()
+    assert not path.exists(), "socket file left behind after stop()"
+
+
+def test_stop_is_idempotent_and_survives_a_missing_file(short_sock):
+    """Shutdown must never raise — a second stop(), or someone having
+    already cleaned /tmp, is not an error."""
+    endpoint = short_sock("idem")
+    server = ControlServer(endpoint=endpoint, catalog=None,
+                           health=None, bus=None).start()
+    pathlib.Path(endpoint[len("ipc://"):]).unlink()
+    server.stop()
+    server.stop()
+
+
+def test_app_shutdown_stops_the_control_plane(tmp_path):
+    """The real leak: JaegerApp.shutdown() never stopped the control
+    server at all. The thread is a daemon so the process still exited,
+    which is why this went unnoticed — the evidence was a socket file
+    per run, not a hung app."""
+    from jaeger_os.app import JaegerApp
+
+    (tmp_path / "jaeger.toml").write_text(
+        '[app]\nname = "ctl-shutdown-test"\n'
+        'requires_framework = ">=0.1"\nmode = "fused"\n'
+        'event_loop = "none"\nconfig = ""\ncontrol = true\n'
+        '\n[bus]\nbackend = "inproc"\n')
+
+    app = JaegerApp(tmp_path / "jaeger.toml")
+    app.boot()
+    sock = pathlib.Path(
+        default_endpoint("ctl-shutdown-test")[len("ipc://"):])
+    assert sock.exists(), "control plane never came up"
+    app.shutdown()
+    assert not sock.exists(), "control socket survived app.shutdown()"
+
+
+def test_a_crashed_run_leaves_nothing_for_the_next_boot(tmp_path):
+    """SIGKILL cannot unlink anything — no process runs code after it.
+
+    So the NEXT boot cleans up, at the one moment it is provably safe:
+    the previous pid has just been checked and found dead. Doing this
+    in ControlServer.start() instead would delete a LIVE peer's socket
+    and silently steal its endpoint.
+    """
+    from jaeger_os.app import JaegerApp
+
+    (tmp_path / "jaeger.toml").write_text(
+        '[app]\nname = "crash-reap-test"\n'
+        'requires_framework = ">=0.1"\nmode = "fused"\n'
+        'event_loop = "none"\nconfig = ""\ncontrol = true\n'
+        '\n[bus]\nbackend = "inproc"\n')
+
+    sock = pathlib.Path(default_endpoint("crash-reap-test")[len("ipc://"):])
+    sock.parent.mkdir(parents=True, exist_ok=True)
+
+    # Forge the wreckage of a killed run: a slot naming a dead pid, and
+    # the socket file it never got to remove.
+    #
+    # The slot lives at <project>/.run/<name>.pid — NOT beside the
+    # socket. Getting that wrong makes this test pass without ever
+    # entering the stale branch, which is exactly what it did on the
+    # first attempt: boot() simply found no slot and the reap never ran.
+    run_dir = tmp_path / ".run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    slot = run_dir / "crash-reap-test.pid"
+    slot.write_text("999999")           # a pid that cannot be alive
+    # An earlier run of THIS test can leave a real socket here, and
+    # write_text() on a socket raises OSError 102 — so clear the path
+    # before forging wreckage on it.
+    sock.unlink(missing_ok=True)
+    sock.write_text("not a real socket")
+    stale_inode = sock.stat().st_ino
+
+    app = JaegerApp(tmp_path / "jaeger.toml")
+    try:
+        app.boot()                       # must not raise SecondInstance
+        assert sock.exists(), "the new run's own socket should be bound"
+        # The proof the reap ran: this is a NEW socket, not the forged
+        # regular file left by the dead run.
+        assert sock.stat().st_ino != stale_inode, "the stale file survived"
+        assert slot.read_text().strip() == str(os.getpid())
+    finally:
+        app.shutdown()
+        slot.unlink(missing_ok=True)
+    assert not sock.exists()

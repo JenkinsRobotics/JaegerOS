@@ -191,6 +191,16 @@ class JaegerApp:
             rendezvous.withdraw(self.spec.name)
         except Exception:  # noqa: BLE001
             pass
+        # Then the control plane, before the nodes it reports on start
+        # disappearing — a `jaeger status` landing mid-teardown should
+        # get "not running", not a half-dismantled answer. This was
+        # never stopped at all: the thread is a daemon so the process
+        # still exited, but the socket file was left behind every run.
+        if self._control is not None:
+            try:
+                self._control.stop()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.surfaces.close_all()
         except Exception:  # noqa: BLE001
@@ -241,6 +251,21 @@ class JaegerApp:
                 )
             # Stale slot from a crashed run: reap its children first.
             reap_stale(self._registry_file)
+            # ...and the control socket the dead run could not unlink.
+            # A clean exit removes its own (ControlServer.stop), but a
+            # SIGKILL or a power cut never can — no process gets to run
+            # code after SIGKILL. This is the only place that is SAFE
+            # to do it: the pid above was just checked and is dead, so
+            # the file cannot belong to a live app. Doing it in
+            # ControlServer.start() instead would delete a LIVE peer's
+            # socket and silently steal its endpoint.
+            try:
+                from jaeger_os.app.control import default_endpoint
+                ep = default_endpoint(self.spec.name)
+                if ep.startswith("ipc://"):
+                    pathlib.Path(ep[len("ipc://"):]).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
         self._slot_file.write_text(str(os.getpid()), encoding="utf-8")
         self._slot_held = True
 

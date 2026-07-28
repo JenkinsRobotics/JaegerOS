@@ -44,7 +44,7 @@ from typing import Optional
 
 import zmq
 
-from jaeger_os.transport.zmq_bus import ZMQBus
+from jaeger_os.transport.zmq_bus import ZMQBus, term_context
 
 
 DEFAULT_XSUB_ENDPOINT = "ipc:///tmp/jros-xsub.sock"
@@ -136,10 +136,7 @@ class Broker:
             thread.join(timeout=2.0)
             self._thread = None
         if self._ctx_owned:
-            try:
-                self._ctx.term()
-            except Exception:  # noqa: BLE001
-                pass
+            term_context(self._ctx, "broker")
 
     def __enter__(self) -> "Broker":
         self.start()
