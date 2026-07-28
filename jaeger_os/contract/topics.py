@@ -307,6 +307,13 @@ class SpokenAck(TopicMessage):
     returning to the agent loop."""
     topic: str = ACT_SPEECH_SPOKEN
     ok: bool = False
+    #: ELAPSED time to satisfy the request, not the length of the audio.
+    #: Includes synthesis, and on a cold engine the model load too — so
+    #: a 2 s sentence can legitimately ack 30 s the first time. Say it
+    #: here because the name reads like audio duration and a lip-sync
+    #: consumer that believed that would be wrong by an order of
+    #: magnitude. Per-chunk amplitude on ACT_SPEECH_CHUNK is the signal
+    #: for anything that has to move in time with the voice.
     duration_s: float = 0.0
     reason: str | None = None  # populated when ok=False
 
