@@ -187,13 +187,82 @@ Worth recording so we do not "improve" backwards.
 
 ---
 
+## Second pass — what the first read missed
+
+The first pass covered `architecture.md`, `framework_improvements.md`
+and some code. It did not cover `motion/`, `cli/`, `services/`, or
+`framework/general|utils|ste`. Two findings from those, both real.
+
+### 8. Safety as a DECORATOR, not a notification
+
+`motion/safety.py` wraps any `MotionController` and **is itself a
+MotionController**:
+
+```python
+SafetySupervisor(inner, require_enabled=True, enforce_soft_limits=True)
+```
+
+The runtime, the UI and the API all hold the *same guarded object*, so
+every move — scripted or manual — passes the checks. Guards: latched
+fault/e-stop refuses all motion until cleared, an axis must be enabled
+before it moves, and soft travel limits are enforced in real units.
+
+**Ours is weaker and it is worth being clear about why.**
+`EStopLatch` subscribes to `/act/estop/trigger` and calls `estop()` on
+things that registered — a NOTIFICATION model. Every node must
+remember to honour the latch, and a node that forgets is a node that
+keeps moving. Nothing structurally prevents it.
+
+The decorator model makes forgetting impossible: there is no unguarded
+object to hold, because the only reference anyone is given is the
+wrapped one.
+
+**This is a safety-path design change, so it gets a plan and an
+operator decision rather than an afternoon.** The shape for us: a
+driver's adapter is wrapped at construction, and the node never sees
+the raw one. It composes with `link_ok()` — a guard can refuse motion
+on a dead link as readily as on a latched e-stop.
+
+Priority: **high, and ahead of the remaining items**, because it is the
+one finding that is about not hurting anyone.
+
+### 9. Hardware discovery is a first-class CLI
+
+`quantum-scan` / `cli/hardware_scan.py` plus
+`framework/utils/device_finder.py`: scan the USB/VISA bus, print what
+is attached, and emit JSON an app author can paste into a config.
+
+**We have nothing.** Finding out what is plugged into a JP01 means
+knowing already. The control plane can inspect a RUNNING system; there
+is no answer for "what hardware is on this machine before I write the
+manifest".
+
+Smaller than the safety item and genuinely useful the first time
+someone sets a robot up on a new machine.
+
+### Also present, deliberately not adopted
+
+- `services/` — grafana, influx, mongo, slack, ssl. Infrastructure
+  integrations that belong in an app or a module, not a robotics
+  framework's core. Ours would be modules.
+- `framework/general/singleton.py`, `thread_safe.py` — utility layers
+  we have equivalents for or do not need.
+- `motion/mscripts` — a motion scripting language. JaegerAnimation has
+  an `mscript` too and they are unrelated; worth knowing before someone
+  assumes they are the same thing.
+
+---
+
 ## Recommended order
 
-1. **Startup report** — smallest, most read, no design risk.
-2. **`link_ok()` for drivers** — the correctness gap that will bite
-   JP01 first.
-3. **Sim nodes** — replaces `sim.toml`'s omit-the-node approach with
+1. ~~**Startup report**~~ — SHIPPED `6f03d81`.
+2. ~~**`link_ok()` for drivers**~~ — SHIPPED `7c3a23a`.
+3. ~~**Flight recorder**~~ — SHIPPED `2dd7449`, trimmed to a crash
+   window in `37c2327`. Wanted by two independent comparisons.
+4. **Safety as a decorator** — the only finding about not hurting
+   anyone. Needs a plan and an operator decision, not an afternoon.
+5. **Sim nodes** — replaces `sim.toml`'s omit-the-node approach with
    something whose consumers can be developed against.
-4. **Anti-patterns doc** — free, high leverage.
-5. **Telemetry recorder** — largest, and wanted by two separate
-   comparisons now.
+6. **Hardware discovery CLI** — "what is plugged into this machine",
+   which today you have to already know.
+7. **Anti-patterns doc** — free, high leverage.
