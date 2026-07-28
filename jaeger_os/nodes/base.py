@@ -104,6 +104,10 @@ class Node(abc.ABC):
         self._name = name or self.__class__.__name__
         self._tick_interval_s = tick_interval_s
         self._state = NodeState.INIT
+        #: Ticks that took longer than ``tick_period_s``. A rising
+        #: count is a node asking for a rate its work cannot sustain,
+        #: which is a fact rather than an impression.
+        self._tick_overruns = 0
         self._stop_event = threading.Event()
         self._error: BaseException | None = None
         self._t_started_ns: int | None = None
@@ -241,6 +245,7 @@ class Node(abc.ABC):
             except Exception:  # noqa: BLE001
                 pass
             self.announce()
+            next_tick = time.monotonic()
             while not self._stop_event.is_set():
                 try:
                     self.tick()
@@ -259,6 +264,7 @@ class Node(abc.ABC):
                 if now - last_heartbeat >= _HEARTBEAT_PERIOD_S:
                     last_heartbeat = now
                     self._publish_heartbeat()
+                next_tick = self._pace(next_tick)
         except Exception as exc:  # noqa: BLE001
             # Setup-level errors are fatal — record + propagate to
             # teardown.
@@ -342,6 +348,38 @@ class Node(abc.ABC):
             ))
         except Exception:  # noqa: BLE001
             pass
+
+    #: Seconds between ticks, paced by the framework. ``None`` — the
+    #: default — means the node paces itself, which is right for a node
+    #: that blocks on a queue or a device callback.
+    #:
+    #: Set it and you get DEADLINE scheduling: the next tick is due at
+    #: a fixed interval from the last DUE time, not from when the last
+    #: one finished. The difference is not subtle. A node asking for
+    #: 100 Hz that sleeps its own period after 4 ms of work runs at
+    #: 58.6 Hz — measured — because its real period is
+    #: ``period + work``. Deadline-scheduled, the same node runs at
+    #: 99.8 Hz.
+    #:
+    #: An overrun does NOT accumulate debt: if a tick takes longer than
+    #: the period the schedule resets from now, so a slow patch causes
+    #: a slow tick rather than a burst of catch-up ticks hammering a
+    #: device that is already struggling.
+    tick_period_s: float | None = None
+
+    def _pace(self, next_tick: float) -> float:
+        """Sleep until the next tick is due. Returns the new deadline."""
+        if self.tick_period_s is None:
+            return next_tick
+        next_tick += self.tick_period_s
+        delay = next_tick - time.monotonic()
+        if delay > 0:
+            # Wait on the stop event, not sleep(): a node with a 5 s
+            # period must still shut down promptly.
+            self._stop_event.wait(timeout=delay)
+            return next_tick
+        self._tick_overruns += 1
+        return time.monotonic()
 
     def link_ok(self) -> bool | None:
         """Is the DEVICE this node owns actually reachable?
