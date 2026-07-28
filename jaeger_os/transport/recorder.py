@@ -77,9 +77,13 @@ from jaeger_os.transport.codec import BINARY_TOPICS, decode, encode
 
 MAGIC = b"JBOX1\n"
 
-#: ~60s of busy traffic. Big enough to cover the run-up to a fault,
-#: small enough that keeping it costs nothing worth measuring.
-DEFAULT_CAPACITY = 4000
+#: ~10s of busy traffic. Deliberately small: this is a crash window,
+#: not an archive. ROS does not keep one at all — `ros2 bag record` is
+#: something you run when you already know there is a problem — so a
+#: ring that costs nothing and answers "what happened just before" is
+#: already more than the baseline, and making it bigger is a decision
+#: an app can take later with evidence.
+DEFAULT_CAPACITY = 1000
 
 #: Hand-off depth between the bus and the writer. Deep enough to
 #: absorb a disk hiccup, shallow enough that a recorder falling
@@ -388,3 +392,26 @@ def replay(bus: Any, path: pathlib.Path | str, *, speed: float = 1.0,
 
 __all__ = ["Recorder", "read", "replay", "header", "MAGIC",
            "DEFAULT_CAPACITY"]
+
+
+# ── the common case ──────────────────────────────────────────────
+
+def crash_reports(bus: Any, out_dir: pathlib.Path | str, *,
+                  app: str = "", capacity: int = DEFAULT_CAPACITY) -> Recorder:
+    """Keep a small window of bus traffic and dump it on a fault.
+
+    The one-liner an app wants:
+
+        recorder = crash_reports(bus, app_dir / ".run" / "crashes")
+
+    Costs a deque append per message and touches the disk never, until
+    an e-stop fires. Everything else in this module — continuous
+    recording, replay, filtering — is for when you already know what
+    you are looking for.
+    """
+    rec = Recorder(bus, capacity=capacity, app=app).start()
+    rec.on_trigger(_topics.ACT_ESTOP_TRIGGER, out_dir, reason="estop")
+    return rec
+
+
+__all__ = __all__ + ["crash_reports"]

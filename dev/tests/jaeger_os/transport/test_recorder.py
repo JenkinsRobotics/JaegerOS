@@ -261,3 +261,39 @@ def test_a_foreign_file_is_refused(tmp_path):
     bad.write_bytes(b"just some bytes")
     with pytest.raises(ValueError, match="not a JaegerOS recording"):
         list(read(bad))
+
+
+# ── the one-liner an app actually wants ──────────────────────────
+
+def test_crash_reports_is_one_call(bus, tmp_path):
+    """ROS keeps no always-on recorder at all — `ros2 bag record` is
+    something you run once you know there is a problem. A small ring
+    that costs nothing and answers "what happened just before" is
+    already past that baseline; everything else in this module is for
+    when you know what you are looking for."""
+    from jaeger_os.transport.recorder import crash_reports
+
+    rec = crash_reports(bus, tmp_path, app="demo")
+    try:
+        time.sleep(0.15)
+        for i in range(15):
+            bus.publish(topics.MotionCommand(linear_x_mps=float(i)))
+        assert _wait(lambda: rec.recorded >= 15)
+        assert list(tmp_path.iterdir()) == [], "wrote before any fault"
+
+        bus.publish(topics.EStop(engaged=True, reason="button"))
+        assert _wait(lambda: list(tmp_path.glob("*.jbox")))
+
+        dump = list(tmp_path.glob("*.jbox"))[0]
+        assert header(dump)["reason"] == "estop"
+        assert len(list(read(dump))) >= 15
+    finally:
+        rec.stop()
+
+
+def test_the_default_window_is_small_on_purpose(bus):
+    """A crash window, not an archive. Growing it is a decision an app
+    takes later, with evidence."""
+    from jaeger_os.transport.recorder import DEFAULT_CAPACITY
+
+    assert DEFAULT_CAPACITY <= 2000
