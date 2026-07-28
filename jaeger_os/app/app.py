@@ -149,9 +149,12 @@ class JaegerApp:
         sup = self.supervisor
         for node in self.spec.nodes:
             if not node.enabled:
-                why = ("no module for slot "
-                       f"{node.slot!r}" if node.slot and not node.factory
-                       else "disabled")
+                if node.slot and not node.factory:
+                    why = f"no module for slot {node.slot!r}"
+                    if node.package:
+                        why += f"  —  pip install {node.package}"
+                else:
+                    why = "disabled"
                 lines.append(f"  [SKIP]  {node.id:16} — {why}")
                 continue
             handle = sup._handles.get(node.id) if sup is not None else None

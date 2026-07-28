@@ -39,15 +39,6 @@ class CoreSpec:
     factory: str = ""          # "pkg.mod:fn" returning a Core
     config_key: str = ""
     enabled: bool = True
-    #: A slot-bound node whose module may legitimately be absent.
-    #: Missing = logged and skipped, instead of refusing to boot.
-    #:
-    #: The distinction is capability, not taste: Mochi without its
-    #: animation module has nothing to show and should fail loudly,
-    #: while Mochi without a voice is a character that does not speak
-    #: — which is exactly v5.0. Fail-closed stays the DEFAULT so a
-    #: typo'd slot name is still a boot error.
-    optional: bool = False
     args: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -71,6 +62,16 @@ class NodeSpec:
     #: — which is exactly v5.0. Fail-closed stays the DEFAULT so a
     #: typo'd slot name is still a boot error.
     optional: bool = False
+    #: The package that WOULD fill this slot, if you want it. A HINT,
+    #: never a binding — the slot still takes whichever installed
+    #: module claims it, and naming a package here does not privilege
+    #: that one.
+    #:
+    #: It exists so tooling can answer "how do I get a voice?" without
+    #: a registry. An empty optional slot is otherwise a dead end: the
+    #: app knows it wants a `tts` and has no way to say what provides
+    #: one.
+    package: str = ""
     args: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -219,7 +220,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
     for n_raw in raw.get("node") or []:
         _check_keys(n_raw, {
             "id", "tier", "backend", "factory", "slot", "module", "restart",
-            "config_key", "enabled", "optional", "args",
+            "config_key", "enabled", "optional", "package", "args",
         }, "[[node]]")
         node = NodeSpec(
             id=str(n_raw.get("id", "")),
@@ -232,6 +233,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
             config_key=str(n_raw.get("config_key", "")),
             enabled=bool(n_raw.get("enabled", True)),
             optional=bool(n_raw.get("optional", False)),
+            package=str(n_raw.get("package", "")),
             args=dict(n_raw.get("args") or {}),
         )
         _refuse(bool(node.id), "[[node]] id is required")

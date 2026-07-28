@@ -79,3 +79,41 @@ def test_optional_is_a_known_key(tmp_path):
     (tmp_path / "jaeger.toml").write_text(
         _MANIFEST.format(optional="optional = true"))
     assert load_manifest(tmp_path).nodes[0].optional is True
+
+
+# ── the install hint ─────────────────────────────────────────────
+
+_HINTED = _MANIFEST.replace(
+    "{optional}", 'optional = true\npackage = "jaeger-kokoro-tts"')
+
+
+def test_package_is_a_hint_not_a_binding(tmp_path):
+    """Naming a package must not privilege it.
+
+    The slot still takes whichever installed module claims it. If this
+    ever became a binding it would quietly turn a documentation field
+    into dependency resolution, and two apps naming different packages
+    for one slot would disagree about what 'tts' means.
+    """
+    (tmp_path / "jaeger.toml").write_text(_HINTED)
+    spec = load_manifest(tmp_path)
+    assert spec.nodes[0].package == "jaeger-kokoro-tts"
+    assert spec.nodes[0].factory == ""      # binding unchanged
+    assert spec.nodes[0].module == ""
+
+
+def test_the_hint_reaches_the_operator(tmp_path, capfd):
+    """An empty slot with no hint is a dead end — the whole point."""
+    (tmp_path / "jaeger.toml").write_text(_HINTED)
+    app = JaegerApp(tmp_path / "jaeger.toml")
+    try:
+        app.boot()
+        combined = "".join(capfd.readouterr())
+        assert "pip install jaeger-kokoro-tts" in combined
+    finally:
+        app.shutdown()
+
+
+def test_package_is_empty_by_default(tmp_path):
+    (tmp_path / "jaeger.toml").write_text(_MANIFEST.format(optional=""))
+    assert load_manifest(tmp_path).nodes[0].package == ""
