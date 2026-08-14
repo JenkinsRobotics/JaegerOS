@@ -30,10 +30,17 @@ TRACK_SPEECH: Final = "speech"
 TRACK_SOUND: Final = "sound"
 TRACK_MOTION: Final = "motion"
 TRACK_LIGHT: Final = "light"
+#: A track of CUES rather than events: each clip names a sequence with
+#: its own internal logic, played for its slot on the shared clock. This
+#: is what makes a timeline compose with a sequencer instead of
+#: competing with it — tracks give simultaneity, a cue gives order.
+#: The scheduler does not run these itself; whoever owns the sequencer
+#: does, which keeps the format from depending on one.
+TRACK_SCRIPT: Final = "script"
 
 VALID_TRACK_KINDS = frozenset({
     TRACK_ANIMATION, TRACK_SPEECH, TRACK_SOUND,
-    TRACK_MOTION, TRACK_LIGHT,
+    TRACK_MOTION, TRACK_LIGHT, TRACK_SCRIPT,
 })
 
 
@@ -57,9 +64,20 @@ class TimelineClip(msgspec.Struct, kw_only=True):
 
 
 class TimelineTrack(msgspec.Struct, kw_only=True):
-    """A homogeneous clip sequence for one consumer."""
+    """A homogeneous clip sequence for one consumer.
+
+    ``kind``    which consumer: animation, speech, sound, motion, light
+    ``target``  WHICH ONE. Empty means "the only one" — a solo
+                performance never has to say. Two characters in a scene
+                need it, and so does a body with three servos or a rig
+                with two displays: the kind says what a clip means, the
+                target says who does it.
+    ``name``    operator-visible label for an editing surface
+    """
 
     kind: str
+    target: str = ""
+    name: str = ""
     clips: list[TimelineClip] = msgspec.field(default_factory=list)
 
 

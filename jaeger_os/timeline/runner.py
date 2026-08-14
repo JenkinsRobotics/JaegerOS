@@ -51,6 +51,7 @@ class _ScheduledEvent:
     t_ms: int
     track_kind: str
     clip: TimelineClip
+    target: str = ""
 
 
 class TimelineRunner:
@@ -115,6 +116,7 @@ class TimelineRunner:
                     t_ms=int(clip.t_offset_ms),
                     track_kind=track.kind,
                     clip=clip,
+                    target=getattr(track, "target", "") or "",
                 ))
         events.sort(key=lambda e: e.t_ms)
         return events
@@ -172,16 +174,16 @@ class TimelineRunner:
 
     def _dispatch(self, event: _ScheduledEvent) -> None:
         if event.track_kind == TRACK_ANIMATION:
-            self._dispatch_animation(event.clip)
+            self._dispatch_animation(event.clip, event.target)
         elif event.track_kind == TRACK_SPEECH:
-            self._dispatch_speech(event.clip)
+            self._dispatch_speech(event.clip, event.target)
         # Other track kinds (sound / motion / light) are SCHEDULED
         # for timing fidelity but not dispatched until their nodes
         # are wired.  Silently skip rather than raise — the
         # operator's authored timeline is allowed to be
         # forward-looking.
 
-    def _dispatch_animation(self, clip: TimelineClip) -> None:
+    def _dispatch_animation(self, clip: TimelineClip, target: str = "") -> None:
         payload = clip.payload or {}
         # DisplayCommand, not v4's AnimationCommand — the display
         # topic is what the contract carries now, and "auto" lets the
@@ -192,17 +194,20 @@ class TimelineRunner:
             asset_path=str(payload.get("asset", payload.get("asset_path", ""))),
             duration_ms=int(clip.duration_ms),
             params=dict(payload.get("params", {})),
-            node_id=self.node_id,
+            node_id=target or self.node_id,
         ))
 
-    def _dispatch_speech(self, clip: TimelineClip) -> None:
+    def _dispatch_speech(self, clip: TimelineClip, target: str = "") -> None:
         payload = clip.payload or {}
+        # A track's target names WHO speaks; a clip may still override
+        # the voice. Target loses to an explicit per-clip voice because
+        # the clip is the more specific statement.
         # An empty voice means "the module's configured default" —
         # naming one here would override every character's own voice
         # from inside a timeline that has no opinion about it.
         self.bus.publish(topics.SpeechCommand(
             text=str(payload.get("text", "")),
-            voice=str(payload.get("voice", "")),
+            voice=str(payload.get("voice", "") or target),
             node_id=self.node_id,
         ))
 

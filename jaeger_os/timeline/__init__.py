@@ -30,6 +30,7 @@ from .schema import (
     TRACK_ANIMATION,
     TRACK_LIGHT,
     TRACK_MOTION,
+    TRACK_SCRIPT,
     TRACK_SOUND,
     TRACK_SPEECH,
     VALID_TRACK_KINDS,
@@ -53,5 +54,6 @@ __all__ = [
     "TRACK_SOUND",
     "TRACK_MOTION",
     "TRACK_LIGHT",
+    "TRACK_SCRIPT",
     "VALID_TRACK_KINDS",
 ]
