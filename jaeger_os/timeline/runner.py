@@ -199,15 +199,18 @@ class TimelineRunner:
 
     def _dispatch_speech(self, clip: TimelineClip, target: str = "") -> None:
         payload = clip.payload or {}
-        # A track's target names WHO speaks; a clip may still override
-        # the voice. Target loses to an explicit per-clip voice because
-        # the clip is the more specific statement.
+        # A track's target names WHO speaks — a character id, not a
+        # voice id. Resolving one to the other needs the character pack,
+        # which this package deliberately knows nothing about, so an
+        # unset voice stays EMPTY and means "the module default".
+        # Filling it with the target was a bug: it sent a character
+        # name to a synthesiser expecting a voice.
         # An empty voice means "the module's configured default" —
         # naming one here would override every character's own voice
         # from inside a timeline that has no opinion about it.
         self.bus.publish(topics.SpeechCommand(
             text=str(payload.get("text", "")),
-            voice=str(payload.get("voice", "") or target),
+            voice=str(payload.get("voice", "")),
             node_id=self.node_id,
         ))
 
