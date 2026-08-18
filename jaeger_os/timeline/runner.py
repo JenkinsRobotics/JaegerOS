@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +43,14 @@ from .schema import (
     Timeline,
     TimelineClip,
 )
+
+#: What this scheduler actually sends somewhere. The schema declares
+#: more kinds than this ON PURPOSE — a track kind exists so a consumer
+#: the scheduler has never heard of can own it — but the difference
+#: between "declared" and "dispatched" has to be visible, and it was
+#: not: a lighting cue that controls nothing looked exactly like one
+#: that works.
+DISPATCHED: frozenset = frozenset({TRACK_ANIMATION, TRACK_SPEECH})
 
 
 @dataclass(frozen=True)
@@ -125,6 +134,17 @@ class TimelineRunner:
         try:
             self._started_at = time.perf_counter()
             self._publish_progress("running", elapsed_ms=0)
+            skipped = self.unsupported()
+            if skipped:
+                # State `partial`, so a UI can colour it differently
+                # from a clean run without parsing a message.
+                self._publish_progress("partial", elapsed_ms=0)
+                warnings.warn(
+                    "%s: %d track(s) scheduled but not dispatched — no node "
+                    "handles them: %s" % (
+                        self.timeline.name, len(skipped),
+                        ", ".join(f"{name} ({kind})" for name, kind in skipped)),
+                    RuntimeWarning, stacklevel=2)
             schedule = self._build_schedule()
             total_ms = self.timeline.computed_duration_ms()
             for event in schedule:
@@ -157,6 +177,18 @@ class TimelineRunner:
         finally:
             self._done_event.set()
 
+    def unsupported(self) -> list[tuple[str, str]]:
+        """(track name, kind) for every track this runner cannot play.
+
+        The timeline SCHEMA accepts sound, motion, light and script;
+        this scheduler dispatches animation and speech. The difference
+        is a real gap and an operator has to be able to see it without
+        reading the source.
+        """
+        return [(track.name or track.kind, track.kind)
+                for track in self.timeline.tracks
+                if track.kind not in DISPATCHED and track.clips]
+
     def _wait_until(self, target_ms: int) -> bool:
         """Sleep until ``target_ms`` elapsed since start.  Returns
         ``False`` if a stop was requested mid-wait."""
@@ -177,11 +209,15 @@ class TimelineRunner:
             self._dispatch_animation(event.clip, event.target)
         elif event.track_kind == TRACK_SPEECH:
             self._dispatch_speech(event.clip, event.target)
-        # Other track kinds (sound / motion / light) are SCHEDULED
-        # for timing fidelity but not dispatched until their nodes
-        # are wired.  Silently skip rather than raise — the
-        # operator's authored timeline is allowed to be
-        # forward-looking.
+        # Everything else is SCHEDULED for timing fidelity and not
+        # dispatched, because no node has claimed it yet. Skipping is
+        # right — an authored timeline is allowed to be forward-looking
+        # — but skipping SILENTLY is not: it made a lighting cue that
+        # controls nothing indistinguishable from one that works, and
+        # the only way to find out was to watch the lamp.
+        #
+        # Reported once at start by `unsupported()`, not per event: a
+        # warning per clip is a warning nobody reads.
 
     def _dispatch_animation(self, clip: TimelineClip, target: str = "") -> None:
         payload = clip.payload or {}
