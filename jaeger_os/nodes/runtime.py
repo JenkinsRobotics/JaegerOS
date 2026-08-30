@@ -33,6 +33,7 @@ the 0.3.0 PortAudio segfault class).
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -343,6 +344,39 @@ def set_supervisor(sup: Any | None) -> None:
         bridge_instance.stop()
 
 
+def _overlay_synth_config(synth: Any, config: dict[str, Any] | None) -> None:
+    """Apply a manifest ``[config.<key>]`` table to a freshly built
+    synthesizer.
+
+    ``_default_synth_factory`` resolves ``voice`` and ``lang`` from the
+    Mind's instance settings, which is right for a full JaegerAI
+    install and wrong everywhere else: an app that writes
+
+        [config.tts]
+        voice = "bm_george"
+
+    got the default voice and no error. Worse, the settings path it
+    reads lives in the Mind package, so an app WITHOUT a Mind installed
+    (a plain TTS app, JP01's non-AI console) had no way to choose a
+    voice at all.
+
+    Applied BEFORE ``warm()`` on purpose — the voice is baked into the
+    pipeline the warm builds, so setting it afterwards would load the
+    weights twice or silently keep the old voice.
+
+    Manifest wins because a manifest is explicit composition: the app
+    author naming a voice in the file that defines the app should not
+    be overridden by an instance settings file they may not have.
+    Mirrors ``_overlay_audio_session_config`` on the STT side.
+    """
+    if not config:
+        return
+    for field in ("voice", "lang"):
+        value = config.get(field)
+        if value:
+            setattr(synth, field, value)
+
+
 def _build_tts_node(bus: Bus, config: dict[str, Any]) -> TTSNode:
     """Construct a :class:`TTSNode` directly on ``bus`` — the shape
     ``make_tts_node`` (the manifest's chassis-contract factory) hands
@@ -362,6 +396,7 @@ def _build_tts_node(bus: Bus, config: dict[str, Any]) -> TTSNode:
     """
     global _synth, _tts_node
     synth = _synth_factory(bus)
+    _overlay_synth_config(synth, config)
     node = _tts_node_factory(bus=bus, synthesizer=synth)
     if bool(config.get("warm", False)):
         try:
@@ -472,10 +507,17 @@ def _load_audio_session_config() -> AudioSessionConfig:
         cfg = schemas_mod.load_yaml(layout.config_path, schemas_mod.Config)
     except Exception:  # noqa: BLE001 — fresh/unconfigured instance
         return AudioSessionConfig()
+    # Copy every engine-owned field the installed module's config model knows
+    # about.  Keeping an explicit four-field list here previously made a real
+    # engine setting look configurable in the catalog while silently reverting
+    # to its constructor default at runtime.
+    engine_values = {
+        field.name: getattr(cfg.whisper_stt, field.name)
+        for field in dataclasses.fields(AudioSessionConfig)
+        if hasattr(cfg.whisper_stt, field.name)
+    }
     return AudioSessionConfig(
-        stt_mode=cfg.whisper_stt.stt_mode,
-        fast_model_name=cfg.whisper_stt.fast_model_name,
-        accurate_model_name=cfg.whisper_stt.accurate_model_name,
+        **engine_values,
         require_wake_word=cfg.voice.wake_word,
         followup_window_s=cfg.voice.follow_up_seconds,
         barge_in=cfg.voice.barge_in,
@@ -483,6 +525,30 @@ def _load_audio_session_config() -> AudioSessionConfig:
         self_speech_filter=cfg.voice.self_speech_filter,
         self_speech_threshold=cfg.voice.self_speech_threshold,
     )
+
+
+def _overlay_audio_session_config(
+    base: AudioSessionConfig, config: dict[str, Any] | None,
+) -> AudioSessionConfig:
+    """Apply a manifest ``[config.<key>]`` table on top of ``base``.
+
+    Only keys that are real ``AudioSessionConfig`` fields are applied;
+    anything else is ignored rather than raising, because a node's
+    config table is also where an app puts knobs meant for other layers.
+
+    ``wake_phrases`` is normalised to a tuple — TOML gives a list, and
+    the dataclass is frozen with tuple defaults that the engine's
+    matcher iterates repeatedly.
+    """
+    if not config:
+        return base
+    fields = {f.name for f in dataclasses.fields(AudioSessionConfig)}
+    updates = {k: v for k, v in config.items() if k in fields}
+    if not updates:
+        return base
+    if "wake_phrases" in updates:
+        updates["wake_phrases"] = tuple(updates["wake_phrases"] or ())
+    return dataclasses.replace(base, **updates)
 
 
 def _build_audio_session_node(
@@ -494,12 +560,25 @@ def _build_audio_session_node(
     call :func:`ensure_audio_session_node` (recursion into
     ``supervisor.start("audio_session")`` mid-``start()``).
 
-    0.8 M2b Task B: ``AudioSessionConfig`` is now built from real
-    settings via :func:`_load_audio_session_config` instead of
-    construction defaults — the manifest ``config`` dict param stays
-    unused here (mirrors ``_build_tts_node``'s ``warm`` flag being the
-    only manifest-config field it reads; audio_session's manifest node
-    config carries no comparable per-boot flag today).
+    0.8 M2b Task B: ``AudioSessionConfig`` is built from real settings
+    via :func:`_load_audio_session_config` instead of construction
+    defaults.
+
+    The manifest's ``[config.<key>]`` table then OVERLAYS that. It used
+    to be accepted and ignored, which made an app that wrote
+
+        [config.stt]
+        stt_mode = "local_agreement"
+
+    boot silently in two_pass — the setting was read, validated, handed
+    over, and dropped. Worse, the settings path it fell back to lives in
+    the Mind package, so any app WITHOUT a Mind installed (a plain STT
+    app, JP01's non-AI console) had no way to configure the engine at
+    all and always got the dataclass defaults.
+
+    Manifest wins because a manifest is explicit composition — the app
+    author naming a mode in the file that defines the app should not be
+    overridden by an instance settings file they may not even have.
 
     Never touches TTS at all: mic frames come from the audio driver,
     and echo cancellation happens there, so an STT-slot module's
@@ -507,7 +586,8 @@ def _build_audio_session_node(
     exists.
     """
     global _audio_session, _audio_session_node
-    session = _audio_session_factory(_load_audio_session_config())
+    session = _audio_session_factory(
+        _overlay_audio_session_config(_load_audio_session_config(), config))
     node = _audio_session_node_factory(bus=bus, session=session)
     with _lock:
         _audio_session = session

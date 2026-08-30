@@ -234,6 +234,15 @@ class GateDecision(TopicMessage):
     ``/sense/stt/transcript`` and reach the brain.
 
     Reason values:
+      ``no_wake``     — heard, but carried no wake phrase, so the STT
+                        engine never forwarded it.  The only reason
+                        raised by the STT stage itself rather than the
+                        session's filters, and the one that answers the
+                        most common question a wake-gated assistant
+                        gets: "why didn't it respond?"  Without it,
+                        "nothing was said" and "you weren't addressing
+                        me" are the same thing on the bus — namely no
+                        message at all.
       ``llm_reply``   — LLM gate accepted as addressed to assistant
       ``llm_ignore``  — LLM gate rejected as not addressed
       ``non_speech``  — non-speech marker filter dropped it
@@ -363,11 +372,14 @@ class TraceStep(TopicMessage):
 
 class SpeechCommand(TopicMessage):
     """Brain → tts: speak the given text.  Set ``correlation_id`` to
-    match against the :class:`SpokenAck` reply (the tool-RPC
-    pattern)."""
+    match against the :class:`SpokenAck` reply (the tool-RPC pattern).
+
+    An empty ``voice`` uses the module's configured default. ``rate`` is a
+    multiplier and production TTS modules should reject unsafe extremes.
+    """
     topic: str = ACT_SPEECH_SAY
     text: str = ""
-    voice: str = "af_heart"
+    voice: str = ""
     rate: float = 1.0  # 1.0 = normal speed
 
 
@@ -406,7 +418,8 @@ class SpeakerState(TopicMessage):
 
     ``state`` flips to ``"idle"`` when the queue drains, which is how a
     publisher learns its audio finished PLAYING rather than merely
-    finished being sent. A TTS engine that owned its own device could
+    finished being sent. ``"error"`` completes the same wait as a failure
+    and carries a human-readable reason. A TTS engine that owned its own device could
     just block on drain; one that publishes has to be told.
 
     ``correlation_id`` (inherited) carries the id of the last frame
@@ -414,10 +427,11 @@ class SpeakerState(TopicMessage):
     finishing from someone else's.
     """
     topic: str = ACT_SPEAKER_STATE
-    state: str = "idle"            # "playing" | "idle"
+    state: str = "idle"            # "playing" | "idle" | "error"
     queued_ms: int = 0             # audio still to play
     underruns: int = 0             # cumulative; a rising count is a
                                    # producer that cannot keep up
+    error: str | None = None
 
 
 class EStop(TopicMessage):

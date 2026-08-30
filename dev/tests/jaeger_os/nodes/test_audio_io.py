@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import threading
 import time
+import types
+import sys
 
 import numpy as np
 import pytest
@@ -54,7 +56,14 @@ def _node(bus, **kw):
     node._in_stream = _FakeStream(callback=node._on_captured)
     node._out_stream = _FakeStream(callback=node._fill_playback)
     node._open_input = lambda: node._in_stream.start()
-    node._open_output = lambda: node._out_stream.start()
+
+    def _open_output():
+        if node._out_stream is None:
+            node._out_stream = _FakeStream(callback=node._fill_playback)
+        node._out_stream.start()
+        node._last_playback_callback_at = time.monotonic()
+
+    node._open_output = _open_output
     return node
 
 
@@ -139,6 +148,18 @@ def test_frames_are_sequenced_so_a_consumer_can_detect_drops(bus):
 
 # ── playback ─────────────────────────────────────────────────────
 
+def test_idle_node_keeps_one_ready_speaker_stream(bus):
+    """Production mode avoids hardware reopen latency and audible pops."""
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        assert node._out_stream.started is True
+        assert node._frames_played == 0
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
 def test_speaker_frames_reach_the_output_stream(bus):
     """Published at the playback rate, so nothing is resampled and the
     samples must arrive bit-exact."""
@@ -150,10 +171,73 @@ def test_speaker_frames_reach_the_output_stream(bus):
             samples=tone.tobytes(), sample_rate=node._playback_rate,
             channels=1))
         assert _wait(lambda: node._out_pending)
+        assert node._out_stream.started is True
 
         out = np.zeros((240, 1), dtype=np.float32)
         node._fill_playback(out, 240, None, None)
         assert np.allclose(out[:, 0], 0.4)
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
+def test_output_open_failure_is_reported_to_the_right_producer(bus):
+    states = []
+    bus.subscribe(topics.ACT_SPEAKER_STATE, states.append)
+    node = _node(bus, capture=False)
+
+    def fail_open():
+        raise RuntimeError("speaker disconnected")
+
+    node._out_stream = None
+    node._open_output = fail_open
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=np.ones(240, dtype=np.float32).tobytes(),
+        correlation_id="speech-11",
+    ))
+
+    assert _wait(lambda: any(s.state == "error" for s in states))
+    failure = [s for s in states if s.state == "error"][-1]
+    assert failure.correlation_id == "speech-11"
+    assert "speaker disconnected" in failure.error
+    assert not node._out_pending
+    assert node.link_ok() is False
+
+
+def test_speaker_preserves_waveform_across_published_chunk_boundaries(bus):
+    """A bus hop may split one utterance into many frames; joining them at
+    the device must neither drop nor duplicate samples at the seams."""
+    node = _node(bus, capture=False)
+    first = np.linspace(-0.8, 0.3, 731, dtype=np.float32)
+    second = np.linspace(0.3, -0.6, 997, dtype=np.float32)
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=first.tobytes(), sample_rate=node._playback_rate))
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=second.tobytes(), sample_rate=node._playback_rate))
+
+    rendered = []
+    for frames in (480, 480, 480, 288):
+        out = np.zeros((frames, 1), dtype=np.float32)
+        node._fill_playback(out, frames, None, None)
+        rendered.append(out[:, 0].copy())
+
+    assert np.array_equal(np.concatenate(rendered),
+                          np.concatenate((first, second)))
+
+
+def test_speaker_closes_again_after_the_audio_drains(bus):
+    """Battery-sensitive deployments may explicitly use demand mode."""
+    node = _node(bus, capture=False, keep_output_open=False)
+    stream = node._out_stream
+    t = _run(node)
+    try:
+        node._on_speaker_frame(topics.AudioOutFrame(
+            samples=np.full(240, 0.4, dtype=np.float32).tobytes(),
+            sample_rate=node._playback_rate))
+        out = np.zeros((480, 1), dtype=np.float32)
+        node._fill_playback(out, 480, None, None)
+        assert _wait(lambda: node._out_stream is None)
+        assert stream.closed is True
     finally:
         node.stop()
         t.join(timeout=2)
@@ -197,7 +281,7 @@ def test_playback_underrun_is_silence_not_a_crash(bus):
     assert np.allclose(out[:, 0], 0.0)
 
 
-def test_a_partial_buffer_is_zero_padded_and_counted(bus):
+def test_a_natural_final_partial_buffer_is_not_an_underrun(bus):
     node = _node(bus, capture=False)
     node._on_speaker_frame(topics.AudioOutFrame(
         samples=np.full(100, 0.3, dtype=np.float32).tobytes()))
@@ -205,6 +289,13 @@ def test_a_partial_buffer_is_zero_padded_and_counted(bus):
     node._fill_playback(out, 240, None, None)
     assert np.allclose(out[:100, 0], 0.3)
     assert np.allclose(out[100:, 0], 0.0)
+    assert node._underruns == 0
+
+
+def test_sounddevice_reports_real_backend_underruns(bus):
+    node = _node(bus, capture=False)
+    out = np.zeros((240, 1), dtype=np.float32)
+    node._fill_playback_sd(out, 240, None, "output underflow")
     assert node._underruns == 1
 
 
@@ -348,9 +439,14 @@ def test_health_reports_the_audio_path(bus):
     t = _run(node)
     try:
         h = node.health()
+        assert h["state"] == "running"
         assert h["capture"] is True and h["playback"] is True
         assert h["capture_rate"] == node._sample_rate
         assert "frames_captured" in h and "underruns" in h
+        assert h["output_open"] is True
+        assert h["keep_output_open"] is True
+        assert "queued_ms" in h and "output_restarts" in h
+        assert "input_restarts" in h and "last_input_error" in h
     finally:
         node.stop()
         t.join(timeout=2)
@@ -374,6 +470,108 @@ def test_capture_only_never_opens_a_speaker(bus):
     finally:
         node.stop()
         t.join(timeout=2)
+
+
+def test_a_stalled_playback_callback_restarts_without_losing_audio(bus):
+    node = _node(bus, capture=False)
+    node._on_speaker_frame(topics.AudioOutFrame(
+        samples=np.full(4800, 0.2, dtype=np.float32).tobytes(),
+        correlation_id="speech-1",
+    ))
+    queued_before = sum(chunk.size for chunk in node._out_pending)
+    node._last_playback_callback_at = time.monotonic() - 10.0
+
+    old_stream = node._out_stream
+    replacement = _FakeStream(callback=node._fill_playback)
+
+    def close_output():
+        old_stream.stop()
+        old_stream.close()
+        node._out_stream = None
+
+    def open_output():
+        node._out_stream = replacement
+        replacement.start()
+        node._last_playback_callback_at = time.monotonic()
+
+    node._close_output = close_output
+    node._open_output = open_output
+    node._recover_output_if_stalled()
+
+    assert old_stream.closed is True
+    assert replacement.started is True
+    assert sum(chunk.size for chunk in node._out_pending) == queued_before
+    assert node._output_restarts == 1
+
+
+def test_a_stalled_input_schedules_recovery_without_blocking_tick(bus):
+    node = AudioIONode(bus=bus, playback=False, audio_backend="fake")
+    old = _FakeStream(callback=node._on_captured)
+    old.start()
+    node._in_stream = old
+    node._input_backend_active = "avaudio"
+    node._opened_at = time.monotonic() - 10.0
+    node._frames_at_open = node._frames_captured
+    replacement = _FakeStream(callback=node._on_captured)
+
+    node._close_input_bounded = lambda stream: stream.close()
+
+    def open_input():
+        node._in_stream = replacement
+        replacement.start()
+        node._opened_at = time.monotonic()
+        node._frames_at_open = node._frames_captured
+        node._input_backend_active = "portaudio"
+
+    node._open_input = open_input
+    before = time.monotonic()
+    node._recover_input_if_stalled()
+    assert time.monotonic() - before < 0.1
+    assert _wait(lambda: node._input_restarts == 1)
+    assert old.closed is True
+    assert replacement.started is True
+    assert node._force_portaudio_input is True
+
+
+def test_native_input_close_has_a_deadline(bus):
+    node = AudioIONode(bus=bus, capture=False, playback=False)
+    release = threading.Event()
+
+    class Wedged:
+        def stop(self):
+            release.wait()
+
+        def close(self):
+            pass
+
+    before = time.monotonic()
+    node._close_input_bounded(Wedged(), timeout_s=0.05)
+    elapsed = time.monotonic() - before
+    release.set()
+    assert elapsed < 0.5
+    assert "native audio call wedged" in node._last_input_error
+
+
+def test_explicit_input_device_is_not_ignored_by_avaudio(bus, monkeypatch):
+    made = []
+
+    class PortAudioInput(_FakeStream):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            made.append(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "sounddevice",
+        types.SimpleNamespace(InputStream=PortAudioInput),
+    )
+    node = AudioIONode(
+        bus=bus, playback=False, audio_backend="avaudio",
+        input_device="USB microphone",
+    )
+    node._open_input()
+    assert made and made[0]["device"] == "USB microphone"
+    assert node._input_backend_active == "portaudio"
+    node._close_input_bounded(node._in_stream)
 
 
 # ── the speaker reports on itself ────────────────────────────────
@@ -406,6 +604,32 @@ def test_the_speaker_says_when_it_starts_and_finishes(bus):
         t.join(timeout=2)
 
 
+def test_every_producer_in_a_shared_burst_gets_a_drain_signal(bus):
+    """A chime queued after TTS must not make the TTS request time out."""
+    states = []
+    bus.subscribe(topics.ACT_SPEAKER_STATE, states.append)
+    node = _node(bus, capture=False)
+    t = _run(node)
+    try:
+        for correlation_id in ("speech-1", "chime-1"):
+            bus.publish(topics.AudioOutFrame(
+                samples=np.full(240, 0.2, dtype=np.float32).tobytes(),
+                correlation_id=correlation_id,
+            ))
+        assert _wait(lambda: len(node._out_pending) == 2)
+
+        out = np.zeros((480, 1), dtype=np.float32)
+        node._fill_playback(out, 480, None, None)
+        assert _wait(lambda: len([s for s in states if s.state == "idle"]) == 2)
+        completed = {
+            state.correlation_id for state in states if state.state == "idle"
+        }
+        assert completed == {"speech-1", "chime-1"}
+    finally:
+        node.stop()
+        t.join(timeout=2)
+
+
 def test_stop_drops_audio_already_queued(bus):
     """Barge-in. A TTS engine can stop synthesising on its own but
     cannot stop the sentence already handed to the device — that half
@@ -418,8 +642,14 @@ def test_stop_drops_audio_already_queued(bus):
             sample_rate=node._playback_rate))          # 2 seconds of speech
         assert _wait(lambda: node._out_pending)
 
+        original_stream = node._out_stream
         bus.publish(topics.SpeakerStop())
         assert _wait(lambda: not node._out_pending), "audio kept playing"
+        assert _wait(lambda: original_stream.closed), (
+            "backend-prefetched audio was not flushed"
+        )
+        assert node._out_stream is not None and node._out_stream.started
+        assert node._output_flushes == 1
 
         out = np.full((240, 1), 9.0, dtype=np.float32)
         node._fill_playback(out, 240, None, None)

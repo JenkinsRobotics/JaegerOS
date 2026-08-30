@@ -30,7 +30,7 @@ from jaeger_os.transport import Bus, InProcBus
 from .config import load_config, slice_for
 from .core import Core
 from .health import HealthCache
-from .logging import log
+from .logging import kv, log
 from .manifest import AppSpec, NodeSpec, load_manifest
 from .supervisor import (
     SubprocessHandle,
@@ -107,6 +107,7 @@ class JaegerApp:
         else:
             self.config = {}
         self._build_bus()
+        self._log_boot_banner()
         self.health = HealthCache(self.bus)
         self.catalog = BusCatalog(self.bus).attach()
         self._init_core()
@@ -175,9 +176,63 @@ class JaegerApp:
                              f"{surface.factory}")
         return lines
 
+    #: startup_report()'s own tag -> a log level. The report keeps its
+    #: tags because surfaces and tests render it verbatim; the log gets
+    #: the level instead, so an operator scanning a boot for red never
+    #: has to read the text.
+    _REPORT_LEVELS = {"[OK]": "ok", "[UP]": "ok", "[SKIP]": "warn",
+                      "[FAIL]": "error", "[GONE]": "error"}
+
+    def _log_boot_banner(self) -> None:
+        """Who this app is — printed BEFORE the nodes come up.
+
+        Every app on the chassis prints this, which is the point: a
+        demo, a robot and a test all announce themselves the same way
+        and none of them wrote the code to do it. It goes first because
+        the reason you want it is to know what you are watching boot;
+        printed after the node output it would be an epitaph.
+        """
+        import socket
+
+        import jaeger_os
+
+        name = self.spec.name
+        log(name, f"booting jaeger app — {name}", level="boot", bus=self.bus)
+        kv(name, "app", f"{name} {self.spec.version}", bus=self.bus)
+        kv(name, "host", socket.gethostname(), bus=self.bus)
+        kv(name, "framework", jaeger_os.__version__, bus=self.bus)
+        kv(name, "bus", self.spec.bus.backend, bus=self.bus)
+        kv(name, "mode", f"{self.spec.mode}, event_loop={self.spec.event_loop}",
+           bus=self.bus)
+        for node in self.spec.nodes:
+            kv(name, node.id,
+               f"tier {node.tier}  {node.factory or f'slot:{node.slot}'}"
+               + ("" if node.enabled else "  (disabled)"), bus=self.bus)
+
     def _log_startup_report(self) -> None:
-        for line in self.startup_report():
-            log(self.spec.name, line, bus=self.bus)
+        """What actually came up — printed AFTER the nodes are started."""
+        name = self.spec.name
+        # [0] is the header line, already said by the boot banner's kv block.
+        for line in self.startup_report()[1:]:
+            tag, _, rest = line.strip().partition(" ")
+            # The node id is padded inside `rest`, so dropping the tag
+            # keeps the column: lstrip only eats the tag's own padding.
+            log(name, rest.lstrip(),
+                level=self._REPORT_LEVELS.get(tag, "info"), bus=self.bus)
+
+        # NOT "ready": boot() returning means every node STARTED, which
+        # is not the same as every node being usable — a TTS node with
+        # `warm = true` is still loading weights on a background thread
+        # right now. The chassis can only green-light its own job, so it
+        # says what it actually knows.
+        sup = self.supervisor
+        running = sum(1 for n in self.spec.nodes if n.enabled
+                      and sup is not None
+                      and (h := sup._handles.get(n.id)) is not None
+                      and h.alive())
+        declared = sum(1 for n in self.spec.nodes if n.enabled)
+        log(name, f"boot complete — {running}/{declared} nodes running",
+            level="ok" if running == declared else "warn", bus=self.bus)
 
     def shutdown(self) -> None:
         """Reverse boot order. Idempotent; never raises; the

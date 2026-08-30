@@ -86,6 +86,10 @@ class SurfaceSpec:
 @dataclasses.dataclass
 class AppSpec:
     name: str
+    #: Globally stable reverse-domain-style identity. ``name`` remains the
+    #: operator-facing/runtime name and may differ between launch variants.
+    id: str = ""
+    type: str = "application"
     version: str = "0.0.0"
     requires_framework: str = ""
     mode: str = "fused"
@@ -158,7 +162,7 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
             f"{app_raw.get('config', 'config.yaml')}. Pick one — delete the "
             f"file, or set config = \"\" in [app] to use the inline tables.")
     _check_keys(app_raw, {
-        "name", "version", "requires_framework", "mode", "event_loop",
+        "id", "name", "type", "version", "requires_framework", "mode", "event_loop",
         "ui", "single_instance", "autostart", "shell_quits_core", "config",
         "control",
     }, "[app]")
@@ -166,6 +170,8 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
 
     spec = AppSpec(
         name=str(app_raw["name"]),
+        id=str(app_raw.get("id", "")),
+        type=str(app_raw.get("type", "application")),
         version=str(app_raw.get("version", "0.0.0")),
         requires_framework=str(app_raw.get("requires_framework", "")),
         mode=str(app_raw.get("mode", "fused")),
@@ -178,6 +184,8 @@ def load_manifest(path: str | pathlib.Path) -> AppSpec:
         inline_config=inline_config,
         control=bool(app_raw.get("control", True)),
     )
+    _refuse(spec.type == "application",
+            f"[app] type {spec.type!r} must be 'application'")
     _refuse(spec.mode in _MODES, f"[app] mode {spec.mode!r} not in {_MODES}")
     _refuse(spec.event_loop in _EVENT_LOOPS,
             f"[app] event_loop {spec.event_loop!r} not in {_EVENT_LOOPS}")

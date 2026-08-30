@@ -163,6 +163,10 @@ def load_module(dir: pathlib.Path) -> ModuleSpec:
         raise ValueError(f"{p}: {exc}") from None
     if not spec.slot.strip():
         raise ValueError(f"{p}: slot must be non-empty")
+    if spec.type != "module":
+        raise ValueError(
+            f"{p}: type {spec.type!r} must be 'module' for module.yaml"
+        )
     if spec.kind and spec.kind not in MODULE_KINDS:
         # Named here rather than left to msgspec so the error points at
         # the file the operator has to fix.

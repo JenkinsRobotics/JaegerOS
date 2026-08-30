@@ -501,11 +501,24 @@ class Node(abc.ABC):
 
     # ── log routing ──────────────────────────────────────────────
 
-    def _log(self, msg: str) -> None:
+    def _log(self, msg: str, *, level: str = "info") -> None:
         """Tag log lines with the node name so multi-node output is
         readable.  Routes to stderr so it doesn't fight the TUI's
-        stdout."""
-        print(f"[node:{self.name}] {msg}", file=sys.stderr, flush=True)
+        stdout.
+
+        One line shape for the whole system — a node, the supervisor and
+        the chassis all render identically, because they all go through
+        ``jaeger_os.app.logging.log``.  Imported inside the call rather
+        than at module scope because ``app`` imports ``nodes``; a local
+        import breaks that cycle the same way ``jaeger_os/__init__``'s
+        PEP 562 lazy exports do.
+
+        No ``bus=``: a node mirroring every line to ``/sys/log`` means a
+        subscriber that logs feeds itself.  Mirroring stays an explicit
+        choice the chassis makes, not a default nodes get.
+        """
+        from jaeger_os.app.logging import log
+        log(self.name, msg, level=level)
 
 
 class FrameNode(Node):

@@ -91,7 +91,9 @@ def make_dying(bus: Any, config: dict[str, Any]) -> Node:
 
 _GOOD_MANIFEST = """
 [app]
+id = "org.example.app.conftest"
 name = "conftest-app"
+type = "application"
 version = "0.0.1"
 requires_framework = ">=0.1"
 mode = "fused"
@@ -120,7 +122,9 @@ def _write_app(tmp_path: pathlib.Path, manifest: str = _GOOD_MANIFEST,
 
 def test_manifest_happy_path(tmp_path):
     spec = load_manifest(_write_app(tmp_path))
+    assert spec.id == "org.example.app.conftest"
     assert spec.name == "conftest-app"
+    assert spec.type == "application"
     assert spec.bus.backend == "inproc"
     assert spec.nodes[0].id == "ticker"
     assert spec.nodes[0].restart == "never"
@@ -130,6 +134,22 @@ def test_manifest_refuses_unknown_keys(tmp_path):
     bad = _GOOD_MANIFEST.replace('mode = "fused"', 'modee = "fused"')
     with pytest.raises(ValueError, match="modee"):
         load_manifest(_write_app(tmp_path, bad))
+
+
+def test_manifest_refuses_non_application_type(tmp_path):
+    bad = _GOOD_MANIFEST.replace(
+        'type = "application"', 'type = "module"')
+    with pytest.raises(ValueError, match="must be 'application'"):
+        load_manifest(_write_app(tmp_path, bad))
+
+
+def test_app_identity_metadata_is_backward_compatible(tmp_path):
+    old = _GOOD_MANIFEST.replace(
+        'id = "org.example.app.conftest"\n', '').replace(
+        'type = "application"\n', '')
+    spec = load_manifest(_write_app(tmp_path, old))
+    assert spec.id == ""
+    assert spec.type == "application"
 
 
 def test_manifest_refuses_bad_enums(tmp_path):

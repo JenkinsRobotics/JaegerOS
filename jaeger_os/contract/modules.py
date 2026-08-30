@@ -1,8 +1,9 @@
 """modules.py — engine-module contract type.
 
 Lives in ``jaeger_os.contract`` (0.9 contract package): ``ModuleSpec`` is the
-validated shape of a ``module.yaml`` (slot, factory, topics, tools,
-requirements). Pure type — no discovery/loading logic, no jaeger_os
+validated shape of a ``module.yaml`` (identity, implementation, slot,
+factory, topics, tools, requirements). Pure type — no discovery/loading
+logic, no jaeger_os
 imports beyond stdlib/msgspec. The loader (``jaeger_os.core.modules`` —
 ``load_module``, ``discover_modules``, ``NODES_DIR``/``PLUGINS_DIR``) stays
 in ``core/`` and imports this type.
@@ -19,6 +20,14 @@ class ModuleSpec(msgspec.Struct, forbid_unknown_fields=True):
     module: str
     slot: str
     factory: str
+    # Globally stable identity. ``module`` above is the short runtime name;
+    # ``id`` is what registries, diagnostics, and documentation can carry
+    # without colliding with another publisher's module of the same name.
+    # Older manifests omit the identity block and remain valid.
+    id: str = ""
+    name: str = ""
+    type: str = "module"
+    implementation: str = ""
     version: str = ""
     consumes: list[str] = []
     produces: list[str] = []

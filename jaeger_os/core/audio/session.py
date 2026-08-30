@@ -34,9 +34,39 @@ class AudioSessionConfig:
     stt_mode: str = "two_pass"
     fast_model_name: str = "base.en"
     accurate_model_name: str = "medium.en"
+    language: str = "en"
     require_wake_word: bool = False
     wake_phrases: tuple[str, ...] = ()
     followup_window_s: float = 10.0
+    wake_match_threshold: float = 0.78
+    # WebRTC-VAD phrase segmentation (vad_segment and two_pass).
+    vad_aggressiveness: int = 2
+    pre_roll_ms: int = 240
+    post_padding_ms: int = 250
+    silence_hangover_ms: int = 700
+    min_speech_ms: int = 400
+    max_speech_ms: int = 8000
+    barge_in_ms: int = 200
+    short_phrase_max_ms: int = 1500
+    short_phrase_hangover_ms: int = 350
+    # Energy-segmented phrase pipelines (continuous and phrase_word).
+    continuous_phrase_timeout_s: float = 1.0
+    continuous_max_phrase_s: float = 8.0
+    continuous_transcribe_every_s: float = 0.6
+    continuous_min_transcribe_s: float = 0.4
+    continuous_energy_threshold: float = 0.005
+    # Rolling caption pipelines (window and local_agreement).
+    stream_window_s: float = 7.0
+    stream_transcribe_every_s: float = 1.2
+    stream_min_transcribe_s: float = 1.0
+    stream_energy_threshold: float = 0.008
+    stream_min_commit_words: int = 1
+    stream_min_overlap_words: int = 2
+    stream_max_commit_words: int = 28
+    stream_resync_after_passes: int = 4
+    # Bounded realtime queues. Newest input/output wins under overload.
+    mic_queue_max_frames: int = 200
+    output_queue_max_phrases: int = 16
     barge_in: bool = False
     audio_backend: str = "sounddevice"
     self_speech_filter: bool = True
@@ -50,6 +80,67 @@ class AudioSessionConfig:
     # Max tokens the gate LLM call generates — only need enough for
     # "<ignore>" or "<reply>" plus a few padding chars.
     llm_gate_max_tokens: int = 10
+
+    def __post_init__(self) -> None:
+        """Reject unsafe realtime settings before model or hardware startup."""
+        if not 0.0 <= self.wake_match_threshold <= 1.0:
+            raise ValueError("wake_match_threshold must be between 0 and 1")
+        if self.vad_aggressiveness not in (0, 1, 2, 3):
+            raise ValueError("vad_aggressiveness must be 0, 1, 2, or 3")
+        nonnegative_ms = {
+            "pre_roll_ms": self.pre_roll_ms,
+            "post_padding_ms": self.post_padding_ms,
+            "short_phrase_max_ms": self.short_phrase_max_ms,
+        }
+        positive_ms = {
+            "silence_hangover_ms": self.silence_hangover_ms,
+            "min_speech_ms": self.min_speech_ms,
+            "max_speech_ms": self.max_speech_ms,
+            "barge_in_ms": self.barge_in_ms,
+            "short_phrase_hangover_ms": self.short_phrase_hangover_ms,
+        }
+        for name, value in nonnegative_ms.items():
+            if value < 0:
+                raise ValueError(f"{name} cannot be negative")
+        for name, value in positive_ms.items():
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.max_speech_ms < self.min_speech_ms:
+            raise ValueError("max_speech_ms must be >= min_speech_ms")
+
+        positive_intervals = {
+            "continuous_phrase_timeout_s": self.continuous_phrase_timeout_s,
+            "continuous_max_phrase_s": self.continuous_max_phrase_s,
+            "continuous_transcribe_every_s": self.continuous_transcribe_every_s,
+            "continuous_min_transcribe_s": self.continuous_min_transcribe_s,
+            "stream_window_s": self.stream_window_s,
+            "stream_transcribe_every_s": self.stream_transcribe_every_s,
+            "stream_min_transcribe_s": self.stream_min_transcribe_s,
+        }
+        for name, value in positive_intervals.items():
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+        for name, value in {
+            "continuous_energy_threshold": self.continuous_energy_threshold,
+            "stream_energy_threshold": self.stream_energy_threshold,
+        }.items():
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be between 0 and 1")
+        positive_counts = {
+            "stream_min_commit_words": self.stream_min_commit_words,
+            "stream_min_overlap_words": self.stream_min_overlap_words,
+            "stream_max_commit_words": self.stream_max_commit_words,
+            "stream_resync_after_passes": self.stream_resync_after_passes,
+            "mic_queue_max_frames": self.mic_queue_max_frames,
+            "output_queue_max_phrases": self.output_queue_max_phrases,
+        }
+        for name, value in positive_counts.items():
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.stream_max_commit_words < self.stream_min_commit_words:
+            raise ValueError(
+                "stream_max_commit_words must be >= stream_min_commit_words"
+            )
 
 
 @dataclass(frozen=True)
@@ -169,7 +260,8 @@ class AudioSession:
     ) -> STTAdapter:
         wake_phrases = config.wake_phrases or _default_wake_phrases()
         # The STT method registry is the single swap point — flip variants
-        # by name via config.stt_mode (unknown name -> two_pass).
+        # by name via config.stt_mode. Unknown names fail startup loudly;
+        # silently choosing two_pass would run the wrong memory/latency profile.
         # 0.9 step 4 split: whisper_stt is its own installed package
         # (jaeger_whisper_stt) — resolved via discover_modules() instead
         # of a hardcoded dotted import (same reasoning as
@@ -182,7 +274,14 @@ class AudioSession:
             )
         get = registry.get
 
-        return get(config.stt_mode).make(config, bus, wake_phrases)
+        method = get(config.stt_mode)
+        if config.require_wake_word and not getattr(method, "wake_word", True):
+            raise ValueError(
+                f"STT method {config.stt_mode!r} cannot apply engine wake-word "
+                "gating because it commits rolling word/window chunks; use "
+                "two_pass or phrase_word, or detect directed commands in the app"
+            )
+        return method.make(config, bus, wake_phrases)
 
     def start(self) -> None:
         self.adapter.start()

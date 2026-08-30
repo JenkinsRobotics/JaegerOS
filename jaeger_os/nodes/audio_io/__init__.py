@@ -65,6 +65,7 @@ def make_audio_io_node(bus, config=None):
         voice_processing=cfg.get("voice_processing"),
         capture=bool(cfg.get("capture", True)),
         playback=bool(cfg.get("playback", True)),
+        keep_output_open=bool(cfg.get("keep_output_open", True)),
     )
 
 
