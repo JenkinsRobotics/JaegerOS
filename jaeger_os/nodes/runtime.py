@@ -41,7 +41,7 @@ from typing import Any, Callable, Optional
 from jaeger_os.contract.ports import ANIMATION_BRIDGE_DEFAULT_PORT
 from jaeger_os.core.audio import AudioSession, AudioSessionConfig
 from jaeger_os.core.modules import resolve_slot_symbols as _resolve_slot_symbols
-from jaeger_os.core.modules import resolve_mind_module as _resolve_mind_module
+from jaeger_os.core.modules import resolve_application_module as _resolve_application_module
 from jaeger_os.nodes.base import NodeState
 
 # 0.9 step 4 split: animation/kokoro_tts/whisper_stt are no longer
@@ -117,7 +117,7 @@ def _default_synth_factory(bus: Bus | None = None) -> Synthesizer:
     # Mind's own package (jaeger_ai today) — resolved via
     # resolve_mind_module instead of a hardcoded dotted import, same
     # discovery mechanism as the tts/stt engine guards above.
-    context_mod = _resolve_mind_module("core.context")
+    context_mod = _resolve_application_module("core.context")
 
     # 0.8 M1: lang comes from Config.kokoro_tts instead of a hardcoded
     # constant — the settings-catalog "kokoro_tts" group is only real
@@ -127,7 +127,7 @@ def _default_synth_factory(bus: Bus | None = None) -> Synthesizer:
     lang = KokoroTTSConfig().lang
     try:
         layout = context_mod._require_layout()
-        schemas_mod = _resolve_mind_module("core.instance.schemas")
+        schemas_mod = _resolve_application_module("core.instance.schemas")
         lang = schemas_mod.load_yaml(layout.config_path, schemas_mod.Config).kokoro_tts.lang
     except Exception:  # noqa: BLE001 — fresh/unconfigured instance, or no Mind installed
         pass
@@ -193,7 +193,7 @@ def _default_audio_session_factory(
     # degrades to deterministic filters and accepts unknown phrases.
     # 0.9 step 4 split: main.py moved to the Mind's own package
     # (jaeger_ai today) — resolved via resolve_mind_module.
-    main_mod = _resolve_mind_module("main")
+    main_mod = _resolve_application_module("main")
     _pipeline = getattr(main_mod, "_pipeline", {})
     llm_client = _pipeline.get("client")
     llm_lock = _pipeline.get("llm_lock")
@@ -501,8 +501,8 @@ def _load_audio_session_config() -> AudioSessionConfig:
     resolve_mind_module instead of a hardcoded dotted import.
     """
     try:
-        context_mod = _resolve_mind_module("core.context")
-        schemas_mod = _resolve_mind_module("core.instance.schemas")
+        context_mod = _resolve_application_module("core.context")
+        schemas_mod = _resolve_application_module("core.instance.schemas")
         layout = context_mod._require_layout()
         cfg = schemas_mod.load_yaml(layout.config_path, schemas_mod.Config)
     except Exception:  # noqa: BLE001 — fresh/unconfigured instance
@@ -620,7 +620,10 @@ def ensure_audio_io_node(*, config: dict[str, Any] | None = None) -> Any:
     node = make_audio_io_node(get_bus(), config or {})
     thread = _thread_factory(node)
     thread.start()
-    _wait_for_node_running(node, timeout_s=2.0)
+    # CoreAudio input+output negotiation is measured at about 3.6 seconds on
+    # supported Macs, and the first permission prompt can add more. A 2-second
+    # deadline guaranteed a false startup failure on otherwise healthy hosts.
+    _wait_for_node_running(node, timeout_s=10.0)
     with _lock:
         _audio_io_node = node
         _audio_io_thread = thread
@@ -736,8 +739,8 @@ def _construct_animation_components(
     # today) — resolved via resolve_mind_module.
     skill_registry: Any | None = None
     try:
-        skill_tree_mod = _resolve_mind_module("skill_tree")
-        instance_mod = _resolve_mind_module("core.instance.instance")
+        skill_tree_mod = _resolve_application_module("skill_tree")
+        instance_mod = _resolve_application_module("core.instance.instance")
         layout = instance_mod.InstanceLayout(
             root=instance_mod.resolve_instance_dir(
                 instance_mod.default_instance_name()),

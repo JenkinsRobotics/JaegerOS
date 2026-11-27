@@ -286,6 +286,11 @@ class JaegerApp:
             except Exception:  # noqa: BLE001
                 pass
         self._release_instance()
+        try:
+            from jaeger_os.core.modules import set_application_package
+            set_application_package(None)
+        except Exception:  # noqa: BLE001
+            pass
         log(self.spec.name, "shutdown complete")
 
     # ── phase internals ──────────────────────────────────────────
@@ -415,6 +420,8 @@ class JaegerApp:
         core_spec = self.spec.core
         if not core_spec.enabled or not core_spec.factory:
             return
+        from jaeger_os.core.modules import set_application_package
+        set_application_package(core_spec.factory)
         cfg = slice_for(self.config, core_spec.config_key)
         fn = resolve_ref(core_spec.factory)
         self.core = fn(self.bus, {**core_spec.args, **cfg})

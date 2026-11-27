@@ -89,10 +89,20 @@ class ThreadHandle(NodeHandle):
         self._factory = factory
         self._node: Node | None = None
         self._thread: threading.Thread | None = None
+        self._starting = False
+        self._lifecycle_lock = threading.RLock()
 
     def start(self) -> None:
-        if self.alive():
-            return
+        with self._lifecycle_lock:
+            if self.alive():
+                return
+            self._starting = True
+            try:
+                self._start()
+            finally:
+                self._starting = False
+
+    def _start(self) -> None:
         self.intent_running = True
         node = self._factory()
         thread = threading.Thread(target=node.run,
@@ -116,6 +126,10 @@ class ThreadHandle(NodeHandle):
             self.last_error = str(node.health().get("error") or "setup failed")
 
     def stop(self) -> None:
+        with self._lifecycle_lock:
+            self._stop()
+
+    def _stop(self) -> None:
         self.intent_running = False
         node, self._node = self._node, None
         thread, self._thread = self._thread, None
@@ -138,6 +152,10 @@ class ThreadHandle(NodeHandle):
         restart had the same slow setup. The failure was invisible
         until a node with a genuinely slow setup ran for real.
         """
+        # Factories may load models before a Node/thread exists. They are
+        # starting, not dead; the watchdog must not construct a duplicate.
+        if self._starting:
+            return True
         if self._node is None or self._thread is None:
             return False
         if not self._thread.is_alive():

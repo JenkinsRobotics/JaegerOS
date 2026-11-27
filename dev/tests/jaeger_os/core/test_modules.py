@@ -13,7 +13,13 @@ import pathlib
 
 import pytest
 
-from jaeger_os.core.modules import ModuleSpec, discover_modules, load_module
+from jaeger_os.core.modules import (
+    ModuleSpec,
+    discover_modules,
+    load_module,
+    resolve_application_module,
+    set_application_package,
+)
 
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
@@ -175,10 +181,27 @@ def test_discover_modules_missing_root_returns_empty(tmp_path):
     assert discover_modules(tmp_path / "does_not_exist") == {}
 
 
+def test_application_module_binding_is_separate_from_mind_discovery():
+    set_application_package("json")
+    try:
+        assert resolve_application_module().__name__ == "json"
+        assert resolve_application_module("decoder").__name__ == "json.decoder"
+    finally:
+        set_application_package(None)
+    assert resolve_application_module("decoder") is None
+
+
+def test_application_binding_accepts_a_manifest_factory_reference():
+    set_application_package("json.tool:main")
+    try:
+        assert resolve_application_module("decoder").__name__ == "json.decoder"
+    finally:
+        set_application_package(None)
+
+
 
 
 # ── 0.8 M3b: messaging — the first multi-module slot, multi-root ───
-
 
 
 

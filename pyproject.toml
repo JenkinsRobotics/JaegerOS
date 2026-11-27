@@ -40,11 +40,15 @@ include = ["jaeger_os*"]
 # downstream vendored-client tests read it off the installed location,
 # not a monorepo-relative path (found via JaegerAI's suite during 0.9
 # step-4 staging).
-jaeger_os = ["contract/*.json"]
+# app/devui/web is the BUILT dev interface (source: devui/). It is
+# committed and shipped so an app needs no Node at run time.
+jaeger_os = ["contract/*.json", "app/ui/*.css",
+             "app/devui/web/*", "app/devui/web/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["dev/tests"]
 markers = [
     "slow: tests that fork real processes or do real network I/O.",
     "subprocess: tests that spawn a real Python subprocess.",
+    "integration: cross-module tests that exercise filesystem or transport integration.",
 ]

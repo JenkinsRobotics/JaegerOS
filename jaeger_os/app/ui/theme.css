@@ -1,0 +1,6 @@
+/* The Jaeger UI tokens — the ONE copy. Every Jaeger app's web UI and the
+   shared dev interface take their colours from here, so an app and its
+   dev view look like one product. An app that keeps its own copy (Mochi's
+   desktop-ui does, so its build needs no sibling checkout) must carry a
+   test that fails when the two differ. */
+:root { color-scheme:dark; --bg:#0b0d16; --panel:#141726; --panel2:#1c2034; --line:#2b3048; --ink:#eef0f8; --dim:#a2a9c0; --accent:#5fe0d0; --accent-ink:#04211e; --warm:#ffc27a; --hot:#ff7088; }

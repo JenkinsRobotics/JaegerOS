@@ -27,7 +27,7 @@ backend = "inproc"
 
 [[node]]
 id = "voice"
-slot = "tts"
+slot = "test_missing_tts"
 {optional}
 '''
 
@@ -42,7 +42,7 @@ def test_a_missing_required_slot_still_refuses_to_boot(tmp_path):
     """The default. A slot nothing fills is usually a typo, and a typo
     that produces a silently absent node is far worse than a crash."""
     app = JaegerApp(_write(tmp_path, optional=False) / "jaeger.toml")
-    with pytest.raises(ValueError, match="slot 'tts'"):
+    with pytest.raises(ValueError, match="slot 'test_missing_tts'"):
         app.boot()
     app.shutdown()
 
@@ -64,7 +64,7 @@ def test_skipping_is_logged_not_silent(tmp_path, capfd):
         app.boot()
         out = capfd.readouterr()
         combined = out.out + out.err
-        assert "tts" in combined and "optional" in combined
+        assert "test_missing_tts" in combined and "optional" in combined
     finally:
         app.shutdown()
 

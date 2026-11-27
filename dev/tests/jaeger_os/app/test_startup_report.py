@@ -68,14 +68,14 @@ def test_a_skipped_optional_node_says_WHY(tmp_path):
     app = _app(tmp_path, '''
 [[node]]
 id = "voice"
-slot = "tts"
+slot = "test_missing_tts"
 optional = true
 ''')
     try:
         app.boot()
         line = [l for l in app.startup_report() if "voice" in l][0]
         assert "[SKIP]" in line
-        assert "tts" in line, "the reason must name the slot"
+        assert "test_missing_tts" in line, "the reason must name the slot"
     finally:
         app.shutdown()
 

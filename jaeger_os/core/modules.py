@@ -72,6 +72,11 @@ AGENT_DIR = pathlib.Path(__file__).resolve().parents[1] / "agent"
 
 _MODULE_ROOTS_GROUP = "jaeger_os.module_roots"
 
+# Applications and mind modules are different roles. JaegerAI, JP01, and
+# Mochi are applications; JaegerAgent is a reusable mind they may compose.
+# App-owned config/identity lookups use this explicit process-local binding.
+_application_package: str | None = None
+
 #: A project's own module directory. Anything here SHADOWS an
 #: installed module claiming the same slot — ROS's workspace overlay,
 #: where ``~/ws/src`` wins over ``/opt/ros``.
@@ -327,6 +332,35 @@ def resolve_mind_module(suffix: str = ""):
         return None
 
 
+def set_application_package(package_or_factory: str | None) -> None:
+    """Bind the active application's top-level package.
+
+    Accepts either ``"jaeger_ai"`` or a manifest factory reference such as
+    ``"jaeger_ai.core.agent_core:make_core"``. Passing ``None`` clears it.
+    """
+    global _application_package
+    if package_or_factory is None:
+        _application_package = None
+        return
+    module_path = str(package_or_factory).partition(":")[0].strip()
+    package = module_path.split(".")[0]
+    if not package or not package.isidentifier():
+        raise ValueError(f"invalid application package/factory: {package_or_factory!r}")
+    _application_package = package
+
+
+def resolve_application_module(suffix: str = ""):
+    """Resolve an app-owned module without conflating app and mind roles."""
+    package = _application_package
+    if not package:
+        return None
+    full = f"{package}.{suffix}" if suffix else package
+    try:
+        return importlib.import_module(full)
+    except Exception:  # noqa: BLE001 — optional application seam
+        return None
+
+
 def resolve_slot_module(slot: str, suffix: str = ""):
     """Import and return the winning module's own factory-string
     module for ``slot`` (optionally one of ITS OWN submodules, via
@@ -390,5 +424,6 @@ def resolve_slot_symbols(slot: str, names: tuple[str, ...]) -> dict:
 __all__ = [
     "ModuleSpec", "load_module", "discover_modules", "module_platform_ok",
     "resolve_slot_module", "resolve_slot_symbols", "resolve_mind_module",
+    "resolve_application_module", "set_application_package",
     "NODES_DIR", "PLUGINS_DIR", "AGENT_DIR",
 ]
