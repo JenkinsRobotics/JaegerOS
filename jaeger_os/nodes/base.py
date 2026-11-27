@@ -63,11 +63,15 @@ _HEARTBEAT_PERIOD_S = 1.0
 
 #: Keys from the base ``Node.health()`` envelope that already have a typed
 #: home on ``NodeHealth`` — ``name``/``state``/``uptime_s`` map 1:1 onto
-#: struct fields, and ``error`` is already reflected in ``level``
-#: (:meth:`Node.health_level`). Excluded from ``details`` so a node's
-#: subclass-specific extras don't double up on facts the struct already
-#: carries (JP01 5.0 P4, OPEN-0).
-_BASE_HEALTH_KEYS = frozenset({"name", "state", "uptime_s", "error"})
+#: struct fields. ``error`` is deliberately NOT here: ``detail`` is
+#: already claimed by the link-down message and ``level`` carries only
+#: severity (OK/WARN/ERROR), not the error text itself — an ``error`` key
+#: would have no typed home to read it back from otherwise, which is
+#: exactly the bug this excluded it to avoid fixing a different way
+#: (JP01 5.0 P4, OPEN-0 review round 1). So ``error`` rides ``details``
+#: like any other subclass-specific extra, coerced the same way (``None``
+#: -> ``""``, never the literal string ``"None"``).
+_BASE_HEALTH_KEYS = frozenset({"name", "state", "uptime_s"})
 
 
 class NodeState(str, enum.Enum):
@@ -477,25 +481,35 @@ class Node(abc.ABC):
         stringified directly, since ``dict[str, str]`` is enforced at
         decode time, not construction.
 
-        Best-effort: a ``health()`` override that raises must still yield
-        a heartbeat, with the failure visible in ``details["error"]``
-        rather than silently dropping the heartbeat or crashing the
-        publish.
+        Best-effort: a ``health()`` override that raises — or returns
+        something that ISN'T a dict, which breaks the iteration below
+        exactly the same way — must still yield a heartbeat, with the
+        failure visible in ``details["error"]`` rather than silently
+        dropping the heartbeat or (worse) killing it: the iteration lives
+        INSIDE this same try so a ``.items()`` call on a non-dict return
+        is caught here, not left to blow past this method into
+        ``_publish_heartbeat``'s own try, where it would abort the
+        PUBLISH itself (review round 1, IMPORTANT 4) — a `health()` bug
+        must degrade the one field it broke, not take the heartbeat with
+        it.
         """
         try:
             raw = self.health()
+            if not isinstance(raw, dict):
+                return {"error":
+                        f"health() returned {type(raw).__name__}, not a dict"}
+            out: dict[str, str] = {}
+            for key, value in raw.items():
+                if key in _BASE_HEALTH_KEYS:
+                    continue
+                if isinstance(value, dict):
+                    for subkey, subval in value.items():
+                        out[f"{key}.{subkey}"] = self._coerce_detail_value(subval)
+                else:
+                    out[key] = self._coerce_detail_value(value)
+            return out
         except Exception as exc:  # noqa: BLE001
             return {"error": f"health() raised: {exc}"}
-        out: dict[str, str] = {}
-        for key, value in raw.items():
-            if key in _BASE_HEALTH_KEYS:
-                continue
-            if isinstance(value, dict):
-                for subkey, subval in value.items():
-                    out[f"{key}.{subkey}"] = self._coerce_detail_value(subval)
-            else:
-                out[key] = self._coerce_detail_value(value)
-        return out
 
     def _publish_heartbeat(self) -> None:
         """Publish a ``topics.NodeHealth`` tick — throttled to ~1/s by
