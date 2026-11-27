@@ -19,7 +19,10 @@ A Node is a long-lived unit of work with a four-phase lifecycle:
 Liveness heartbeat (0.8 U3): every node publishes ``topics.NodeHealth``
 on ``/sys/node/health`` from inside :meth:`run`'s own loop, throttled
 to at most ~1/s regardless of ``tick_interval_s`` — best-effort, never
-raises, never blocks the tick cadence.  ``app.health.HealthCache``
+raises, never blocks the tick cadence.  ``details`` carries whatever
+subclass-specific extras :meth:`health` returns, coerced to
+``dict[str, str]`` (JP01 5.0 P4, OPEN-0) — see
+:meth:`Node._details_from_health`.  ``app.health.HealthCache``
 subscribes there so the chassis supervisor's ``diagnose()``/``ls()``
 get real liveness data instead of listening on a topic nobody publishes.
 
@@ -57,6 +60,14 @@ from typing import Any
 from jaeger_os.transport import Bus, topics
 
 _HEARTBEAT_PERIOD_S = 1.0
+
+#: Keys from the base ``Node.health()`` envelope that already have a typed
+#: home on ``NodeHealth`` — ``name``/``state``/``uptime_s`` map 1:1 onto
+#: struct fields, and ``error`` is already reflected in ``level``
+#: (:meth:`Node.health_level`). Excluded from ``details`` so a node's
+#: subclass-specific extras don't double up on facts the struct already
+#: carries (JP01 5.0 P4, OPEN-0).
+_BASE_HEALTH_KEYS = frozenset({"name", "state", "uptime_s", "error"})
 
 
 class NodeState(str, enum.Enum):
@@ -443,6 +454,49 @@ class Node(abc.ABC):
             return 0.0
         return raw / (1024 * 1024) if sys.platform == "darwin" else raw / 1024
 
+    @staticmethod
+    def _coerce_detail_value(value: Any) -> str:
+        """``None`` becomes ``""`` rather than the string ``"None"`` —
+        ``dict[str, str]`` has no null, and a literal "None" would read
+        as a value, not an absence."""
+        return "" if value is None else str(value)
+
+    def _details_from_health(self) -> dict[str, str]:
+        """Coerce ``self.health()``'s subclass-specific extras to
+        ``dict[str, str]`` for the wire (JP01 5.0 P4, OPEN-0/OPEN-1).
+
+        ``NodeHealth.details`` is a contract field (Task 3) that nothing
+        published until now — every per-node counter (mic packet counts,
+        video loss stats, STT queue depth, …) would otherwise go dark the
+        moment a vendored node base is retired in favour of this one.
+
+        Base-envelope keys (:data:`_BASE_HEALTH_KEYS`) are skipped — they
+        already have typed homes on the struct. Nested dicts flatten as
+        ``"parent.child"`` (the same recipe a health/diagnostics surface
+        already uses for fields like ``video_stats``); everything else is
+        stringified directly, since ``dict[str, str]`` is enforced at
+        decode time, not construction.
+
+        Best-effort: a ``health()`` override that raises must still yield
+        a heartbeat, with the failure visible in ``details["error"]``
+        rather than silently dropping the heartbeat or crashing the
+        publish.
+        """
+        try:
+            raw = self.health()
+        except Exception as exc:  # noqa: BLE001
+            return {"error": f"health() raised: {exc}"}
+        out: dict[str, str] = {}
+        for key, value in raw.items():
+            if key in _BASE_HEALTH_KEYS:
+                continue
+            if isinstance(value, dict):
+                for subkey, subval in value.items():
+                    out[f"{key}.{subkey}"] = self._coerce_detail_value(subval)
+            else:
+                out[key] = self._coerce_detail_value(value)
+        return out
+
     def _publish_heartbeat(self) -> None:
         """Publish a ``topics.NodeHealth`` tick — throttled to ~1/s by
         :meth:`run`'s monotonic check, so a fast ``tick_interval_s``
@@ -488,6 +542,7 @@ class Node(abc.ABC):
                 link_connected=(link is not False),
                 last_controller_rx_age_s=0.0,
                 detail="" if link is not False else "device link down",
+                details=self._details_from_health(),
                 uptime_s=(time.time_ns() - started) / 1e9 if started else 0.0,
                 tick_rate_hz=round(self._tick_rate_hz, 2),
                 tx_rate_hz=round(self._tx_rate_hz, 2),
