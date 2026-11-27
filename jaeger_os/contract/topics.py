@@ -477,6 +477,11 @@ class NodeHealth(TopicMessage):
     ``memory_mb`` / ``tx_rate_mbps`` in its node base and that turned
     out to be the right home: any node can be asked whether it is
     keeping up, without each one inventing its own answer.
+
+    ``details`` was promoted from supervisor-local ``health()["inside"]``
+    per JP01 P4 (design §7) — structured, per-key detail a node wants
+    to surface without inventing its own side-channel topic. Additive:
+    old senders that never set it still decode, defaulting to ``{}``.
     """
     topic: str = SYS_NODE_HEALTH
     node: str = ""
@@ -485,6 +490,7 @@ class NodeHealth(TopicMessage):
     link_connected: bool = False
     last_controller_rx_age_s: float = 0.0
     detail: str = ""
+    details: dict[str, str] = msgspec.field(default_factory=dict)
     # ── measured by the Node base ──
     uptime_s: float = 0.0
     tick_rate_hz: float = 0.0   # measured, vs whatever tick_interval asked for
